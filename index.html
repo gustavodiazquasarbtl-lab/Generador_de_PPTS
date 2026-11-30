@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+  <!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="UTF-8">
@@ -1029,6 +1029,16 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   .unc-chev{display:inline-flex;transition:transform .15s;}
   .unc-head.open .unc-chev{transform:rotate(90deg);}
   .unc-link{color:#b45309;text-decoration:underline;cursor:pointer;}
+
+  /* ---- Archivos subidos (Aplicar formato) ---- */
+  #reskinFileList{margin-top:10px;}
+  .rsk-file{display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid #d9dfeb;border-radius:10px;background:#f8fafc;margin-bottom:6px;}
+  .rsk-info{flex:1;min-width:0;}
+  .rsk-name{font-weight:700;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .rsk-meta{font-size:12px;color:#667085;margin-top:2px;}
+  .rsk-meta.err{color:#b42318;}
+  .rsk-x{border:none;background:#e8ecf4;width:28px;height:28px;border-radius:8px;cursor:pointer;display:flex;align-items:center;justify-content:center;color:#344054;flex-shrink:0;}
+  .rsk-x:hover{background:#fbd5d1;color:#b42318;}
 </style>
 </head>
 <body>
@@ -1128,8 +1138,14 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     <div class="upload-zone" id="reskinDropzone">
       <div class="icon"><svg class="icn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
       <div class="title">Subir presentación (.pptx)</div>
-      <div class="desc">Click o arrastra tu archivo</div>
-      <input type="file" id="reskinInput" accept=".pptx">
+      <div class="desc">Click o arrastra tu archivo (puedes subir varios)</div>
+      <input type="file" id="reskinInput" accept=".pptx" multiple>
+    </div>
+
+    <div id="reskinFileList"></div>
+    <div class="checkbox-line" id="reskinMergeRow" style="display:none;">
+      <input type="checkbox" id="reskinMerge">
+      <div><div class="lbl">Unir todos los archivos en una sola presentación</div></div>
     </div>
 
     <div class="checkbox-line">
@@ -3812,6 +3828,486 @@ function waitForImage(img){
   return new Promise(res=>{ img.onload = ()=>res(img); });
 }
 
+/* ===================== REFORMATEO: DISEÑO LIBRE (posiciones originales) =====================
+   En "Aplicar formato a una presentación existente" las fotos conservan su tamaño original y
+   las figuras / bloques de texto se pasan tal cual (misma posición relativa). Todo el bloque se
+   ubica dentro del área libre del diseño elegido (debajo de la franja azul y entre las barras
+   laterales) y solo se achica si no cabe. */
+const FREE_EMU = 914400;
+const FREE_SCHEME_ALIAS = {tx1:'dk1', bg1:'lt1', tx2:'dk2', bg2:'lt2'};
+const FREE_PRST = {black:'000000', white:'FFFFFF', red:'FF0000', green:'008000', blue:'0000FF', yellow:'FFFF00', gray:'808080', grey:'808080', orange:'FFA500', purple:'800080', pink:'FFC0CB'};
+function fKid(el, name){ if(!el) return null; for(const c of el.children) if(c.localName===name) return c; return null; }
+function fKids(el, name){ return el ? Array.from(el.children).filter(c=>c.localName===name) : []; }
+function fHexToRgb(h){ return [parseInt(h.slice(0,2),16), parseInt(h.slice(2,4),16), parseInt(h.slice(4,6),16)]; }
+function fRgbToHsl(r,g,b){
+  r/=255; g/=255; b/=255;
+  const mx=Math.max(r,g,b), mn=Math.min(r,g,b); let h=0, s=0; const l=(mx+mn)/2;
+  if(mx!==mn){
+    const d=mx-mn; s = l>0.5 ? d/(2-mx-mn) : d/(mx+mn);
+    if(mx===r) h=(g-b)/d+(g<b?6:0); else if(mx===g) h=(b-r)/d+2; else h=(r-g)/d+4;
+    h/=6;
+  }
+  return [h,s,l];
+}
+function fHslToHex(h,s,l){
+  const f=(p,q,t)=>{ if(t<0)t+=1; if(t>1)t-=1; if(t<1/6) return p+(q-p)*6*t; if(t<1/2) return q; if(t<2/3) return p+(q-p)*(2/3-t)*6; return p; };
+  let r,g,b;
+  if(s===0){ r=g=b=l; } else { const q=l<0.5?l*(1+s):l+s-l*s, p=2*l-q; r=f(p,q,h+1/3); g=f(p,q,h); b=f(p,q,h-1/3); }
+  return [r,g,b].map(v=>Math.round(Math.max(0,Math.min(1,v))*255).toString(16).padStart(2,'0')).join('').toUpperCase();
+}
+function freeColor(parent, fctx){
+  if(!parent) return null;
+  const c = Array.from(parent.children).find(ch=>/^(srgbClr|schemeClr|sysClr|prstClr|hslClr|scrgbClr)$/.test(ch.localName));
+  if(!c) return null;
+  let hex = null;
+  switch(c.localName){
+    case 'srgbClr': hex = (c.getAttribute('val')||'000000').toUpperCase(); break;
+    case 'sysClr': hex = (c.getAttribute('lastClr') || (c.getAttribute('val')==='window' ? 'FFFFFF' : '000000')).toUpperCase(); break;
+    case 'prstClr': hex = FREE_PRST[c.getAttribute('val')] || '000000'; break;
+    case 'schemeClr': { let v=c.getAttribute('val'); v = FREE_SCHEME_ALIAS[v] || v; hex = (fctx.colors[v]) || (v==='phClr' ? null : '000000'); break; }
+    default: hex = '000000';
+  }
+  if(!hex) return null;
+  if(c.children.length){
+    let [h,s,l] = fRgbToHsl(...fHexToRgb(hex));
+    for(const m of c.children){
+      const val = +m.getAttribute('val')/100000;
+      if(m.localName==='lumMod') l*=val;
+      else if(m.localName==='lumOff') l+=val;
+      else if(m.localName==='tint') l = l + (1-l)*(1-val);
+      else if(m.localName==='shade') l = l*val;
+    }
+    hex = fHslToHex(h,s,Math.max(0,Math.min(1,l)));
+  }
+  return hex;
+}
+async function buildFreeParseCtx(zip){
+  const ctx = {colors:{}, minorFont:'Calibri', majorFont:'Calibri'};
+  const tf = Object.keys(zip.files).find(f=>/^ppt\/theme\/theme\d+\.xml$/.test(f));
+  if(!tf) return ctx;
+  try{
+    const doc = new DOMParser().parseFromString(await zip.file(tf).async('text'), 'application/xml');
+    const cs = doc.getElementsByTagNameNS('*','clrScheme')[0];
+    if(cs) Array.from(cs.children).forEach(ch=>{
+      const c = ch.children[0]; if(!c) return;
+      ctx.colors[ch.localName] = (c.localName==='sysClr' ? (c.getAttribute('lastClr')||'000000') : (c.getAttribute('val')||'000000')).toUpperCase();
+    });
+    const mn = doc.getElementsByTagNameNS('*','minorFont')[0], mj = doc.getElementsByTagNameNS('*','majorFont')[0];
+    if(mn && fKid(mn,'latin')) ctx.minorFont = fKid(mn,'latin').getAttribute('typeface') || ctx.minorFont;
+    if(mj && fKid(mj,'latin')) ctx.majorFont = fKid(mj,'latin').getAttribute('typeface') || ctx.majorFont;
+  }catch(e){}
+  return ctx;
+}
+function freeReadXfrm(xf){
+  const off = fKid(xf,'off'), ext = fKid(xf,'ext');
+  if(!off || !ext) return null;
+  return {x:+off.getAttribute('x'), y:+off.getAttribute('y'), cx:+ext.getAttribute('cx'), cy:+ext.getAttribute('cy'),
+          rot:(+xf.getAttribute('rot')||0)/60000, flipH: xf.getAttribute('flipH')==='1', flipV: xf.getAttribute('flipV')==='1'};
+}
+function freeMapBox(b, m){
+  return {x:(m.ox + b.x*m.sx)/FREE_EMU, y:(m.oy + b.y*m.sy)/FREE_EMU, w:b.cx*m.sx/FREE_EMU, h:b.cy*m.sy/FREE_EMU, rot:b.rot||0, flipH:!!b.flipH, flipV:!!b.flipV};
+}
+function freeFill(spPr, style, fctx){
+  if(spPr){
+    if(fKid(spPr,'noFill')) return null;
+    const sf = fKid(spPr,'solidFill'); if(sf) return freeColor(sf, fctx);
+    const gf = fKid(spPr,'gradFill');
+    if(gf){ const gs = fKid(fKid(gf,'gsLst'),'gs'); if(gs) return freeColor(gs, fctx); }
+    if(fKid(spPr,'blipFill') || fKid(spPr,'pattFill')) return null;
+  }
+  if(style){ const fr = fKid(style,'fillRef'); if(fr && +fr.getAttribute('idx')>0) return freeColor(fr, fctx); }
+  return null;
+}
+function freeLine(spPr, style, fctx){
+  const ln = spPr ? fKid(spPr,'ln') : null;
+  let color=null, w=null, dash=null, head='none', tail='none';
+  if(ln){
+    if(fKid(ln,'noFill')) return null;
+    const sf = fKid(ln,'solidFill'); if(sf) color = freeColor(sf, fctx);
+    if(ln.getAttribute('w')) w = +ln.getAttribute('w')/12700;
+    const pd = fKid(ln,'prstDash'); if(pd) dash = pd.getAttribute('val');
+    const he = fKid(ln,'headEnd'); if(he && he.getAttribute('type')) head = he.getAttribute('type');
+    const te = fKid(ln,'tailEnd'); if(te && te.getAttribute('type')) tail = te.getAttribute('type');
+  }
+  if(!color && style){ const lr = fKid(style,'lnRef'); if(lr && +lr.getAttribute('idx')>0) color = freeColor(lr, fctx); }
+  if(!color) return null;   // sin color explícito ni estilo: no hay trazo
+  return {color, w: (w!=null ? w : 1), dash, head, tail};
+}
+function freeRun(text, rPr, fctx, defColor, isTitle){
+  const size = rPr && rPr.getAttribute('sz') ? +rPr.getAttribute('sz')/100 : (isTitle ? 28 : 18);
+  let color = rPr ? freeColor(fKid(rPr,'solidFill'), fctx) : null;
+  if(!color) color = defColor || '000000';
+  const lat = rPr && fKid(rPr,'latin');
+  let font = lat ? lat.getAttribute('typeface') : null;
+  if(!font || font.charAt(0)==='+') font = (font==='+mj-lt') ? fctx.majorFont : fctx.minorFont;
+  return {text, size, bold: !!(rPr && rPr.getAttribute('b')==='1'), italic: !!(rPr && rPr.getAttribute('i')==='1'), color, font};
+}
+function freeText(tx, fctx, defColor, isTitle){
+  if(!tx) return null;
+  const bp = fKid(tx,'bodyPr');
+  const g = (n,d)=> (bp && bp.getAttribute(n)!==null) ? +bp.getAttribute(n) : d;
+  const ins = {l:g('lIns',91440)/FREE_EMU, t:g('tIns',45720)/FREE_EMU, r:g('rIns',91440)/FREE_EMU, b:g('bIns',45720)/FREE_EMU};
+  let fontScale = 1;
+  const na = bp && fKid(bp,'normAutofit');
+  if(na && na.getAttribute('fontScale')) fontScale = +na.getAttribute('fontScale')/100000;
+  const paras = [];
+  for(const p of fKids(tx,'p')){
+    const pPr = fKid(p,'pPr');
+    const algn = (pPr && pPr.getAttribute('algn')) || 'l';
+    const runs = [];
+    for(const ch of p.children){
+      if(ch.localName==='r' || ch.localName==='fld'){
+        const t = fKid(ch,'t'); const text = t ? t.textContent : '';
+        if(text==='') continue;
+        runs.push(freeRun(text, fKid(ch,'rPr'), fctx, defColor, isTitle));
+      } else if(ch.localName==='br'){ runs.push({br:true}); }
+    }
+    const epr = fKid(p,'endParaRPr');
+    const emptySize = epr && epr.getAttribute('sz') ? +epr.getAttribute('sz')/100 : (isTitle ? 28 : 18);
+    paras.push({align: algn==='ctr' ? 'ctr' : (algn==='r' ? 'r' : 'l'), runs, emptySize});
+  }
+  return {paras, anchor: (bp && bp.getAttribute('anchor')) || 't', ins, fontScale};
+}
+function freeLineEnds(b){
+  let p1={x:0,y:0}, p2={x:b.w,y:b.h};
+  if(b.flipH){ p1.x=b.w-p1.x; p2.x=b.w-p2.x; }
+  if(b.flipV){ p1.y=b.h-p1.y; p2.y=b.h-p2.y; }
+  const cx=b.w/2, cy=b.h/2, th=(b.rot||0)*Math.PI/180, c=Math.cos(th), s=Math.sin(th);
+  const rot = p=>({x:b.x+cx+(p.x-cx)*c-(p.y-cy)*s, y:b.y+cy+(p.x-cx)*s+(p.y-cy)*c});
+  return [rot(p1), rot(p2)];
+}
+const FREE_LINE_PRST = /^(line|straightConnector1|bentConnector\d|curvedConnector\d)$/;
+function freeParseSp(sp, m, fctx, out, layoutPh){
+  const spPr = fKid(sp,'spPr');
+  const nv = fKid(sp,'nvSpPr') || fKid(sp,'nvCxnSpPr');
+  const ph = nv ? fKid(fKid(nv,'nvPr'),'ph') : null;
+  const style = fKid(sp,'style');
+  let box = spPr && fKid(spPr,'xfrm') ? freeReadXfrm(fKid(spPr,'xfrm')) : null;
+  if(!box && ph && layoutPh) box = layoutPh(ph);
+  if(!box) return;
+  const b = freeMapBox(box, m);
+  const pg = spPr ? fKid(spPr,'prstGeom') : null;
+  const prst = pg ? (pg.getAttribute('prst')||'rect') : (spPr && fKid(spPr,'custGeom') ? 'custom' : 'rect');
+  const isTitle = !!(ph && /title/i.test(ph.getAttribute('type')||''));
+  const fontRef = style ? fKid(style,'fontRef') : null;
+  const defColor = fontRef ? freeColor(fontRef, fctx) : null;
+  const text = freeText(fKid(sp,'txBody'), fctx, defColor, isTitle);
+  const ln = freeLine(spPr, style, fctx);
+  if(sp.localName==='cxnSp' || FREE_LINE_PRST.test(prst)){
+    const [p1,p2] = freeLineEnds(b);
+    if(ln) out.push({kind:'line', x1:p1.x, y1:p1.y, x2:p2.x, y2:p2.y, color:ln.color, w:ln.w, dash:ln.dash, head:ln.head, tail:ln.tail});
+    return;
+  }
+  const fill = prst==='custom' ? null : freeFill(spPr, style, fctx);
+  const hasText = text && text.paras.some(p=>p.runs.some(r=>r.br || (r.text && r.text.trim())));
+  if(!fill && !ln && !hasText) return;
+  out.push({kind:'shape', geom: (prst==='roundRect'||prst==='ellipse'||prst==='triangle') ? prst : 'rect',
+            x:b.x, y:b.y, w:b.w, h:b.h, rot:b.rot, flipH:b.flipH, flipV:b.flipV,
+            fill, line: prst==='custom' ? null : ln, text: hasText ? text : null});
+}
+function freeParseShapes(container, m, fctx, out, layoutPh){
+  for(const ch of container.children){
+    const n = ch.localName;
+    if(n==='sp' || n==='cxnSp'){ freeParseSp(ch, m, fctx, out, layoutPh); }
+    else if(n==='pic'){
+      const spPr = fKid(ch,'spPr');
+      const xf = spPr && fKid(spPr,'xfrm'); const box = xf ? freeReadXfrm(xf) : null;
+      const blip = ch.getElementsByTagNameNS('*','blip')[0];
+      if(!box || !blip) continue;
+      const embed = blip.getAttribute('r:embed'); if(!embed) continue;
+      const sr = ch.getElementsByTagNameNS('*','srcRect')[0];
+      const cv = a=> sr && sr.getAttribute(a) ? +sr.getAttribute(a)/100000 : 0;
+      const b = freeMapBox(box, m);
+      out.push({kind:'pic', embed, x:b.x, y:b.y, w:b.w, h:b.h, crop:{l:cv('l'), t:cv('t'), r:cv('r'), b:cv('b')}});
+    }
+    else if(n==='grpSp'){
+      const xf = fKid(fKid(ch,'grpSpPr'),'xfrm');
+      if(!xf){ freeParseShapes(ch, m, fctx, out, layoutPh); continue; }
+      const off = fKid(xf,'off'), ext = fKid(xf,'ext'), co = fKid(xf,'chOff'), ce = fKid(xf,'chExt');
+      if(!off || !ext || !co || !ce){ freeParseShapes(ch, m, fctx, out, layoutPh); continue; }
+      const gsx = (+ce.getAttribute('cx')) ? (+ext.getAttribute('cx'))/(+ce.getAttribute('cx')) : 1;
+      const gsy = (+ce.getAttribute('cy')) ? (+ext.getAttribute('cy'))/(+ce.getAttribute('cy')) : 1;
+      const nm = {sx:m.sx*gsx, sy:m.sy*gsy,
+                  ox:m.ox + m.sx*(+off.getAttribute('x') - (+co.getAttribute('x'))*gsx),
+                  oy:m.oy + m.sy*(+off.getAttribute('y') - (+co.getAttribute('y'))*gsy)};
+      freeParseShapes(ch, nm, fctx, out, layoutPh);
+    }
+  }
+}
+async function freeLayoutPhLookup(zip, slidePath){
+  try{
+    const rp = slidePath.replace(/slides\/(slide\d+\.xml)$/, 'slides/_rels/$1.rels');
+    const rf = zip.file(rp); if(!rf) return null;
+    const rdoc = new DOMParser().parseFromString(await rf.async('text'), 'application/xml');
+    const rel = Array.from(rdoc.getElementsByTagNameNS('*','Relationship')).find(r=>/slideLayout$/.test(r.getAttribute('Type')||''));
+    if(!rel) return null;
+    const lp = normalizeZipPath('ppt/slides/' + rel.getAttribute('Target'));
+    const lf = zip.file(lp); if(!lf) return null;
+    const ldoc = new DOMParser().parseFromString(await lf.async('text'), 'application/xml');
+    const byIdx = {}, byType = {};
+    Array.from(ldoc.getElementsByTagNameNS('*','sp')).forEach(sp=>{
+      const nv = fKid(sp,'nvSpPr'); const ph = nv ? fKid(fKid(nv,'nvPr'),'ph') : null;
+      const spPr = fKid(sp,'spPr'); const xf = spPr && fKid(spPr,'xfrm');
+      if(!ph || !xf) return;
+      const bx = freeReadXfrm(xf); if(!bx) return;
+      if(ph.getAttribute('idx')) byIdx[ph.getAttribute('idx')] = bx;
+      if(ph.getAttribute('type')) byType[ph.getAttribute('type')] = bx;
+    });
+    return ph => (ph.getAttribute('idx') && byIdx[ph.getAttribute('idx')]) || byType[ph.getAttribute('type')||'body'] || null;
+  }catch(e){ return null; }
+}
+/* recorta (srcRect) y comprime una foto del PPT */
+function freeCropCompress(dataURL, crop, maxDim, q){
+  return new Promise((resolve, reject)=>{
+    const im = new Image();
+    im.onload = ()=>{
+      const iw = im.naturalWidth, ih = im.naturalHeight;
+      const sx = crop.l*iw, sy = crop.t*ih, sw = Math.max(1,(1-crop.l-crop.r)*iw), sh = Math.max(1,(1-crop.t-crop.b)*ih);
+      const sc = Math.min(1, maxDim/Math.max(sw,sh));
+      const c = document.createElement('canvas'); c.width = Math.round(sw*sc); c.height = Math.round(sh*sc);
+      const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0,0,c.width,c.height);
+      x.drawImage(im, sx, sy, sw, sh, 0, 0, c.width, c.height);
+      resolve(c.toDataURL('image/jpeg', q));
+    };
+    im.onerror = ()=>reject(new Error('imagen ilegible'));
+    im.src = dataURL;
+  });
+}
+
+/* ---------- área libre del diseño y ubicación ---------- */
+const _safeRectCache = {};
+async function getSafeRect(theme){
+  const src = theme.bgContent;
+  if(_safeRectCache[src]) return _safeRectCache[src];
+  let rect = {x0:0.3, y0:0.3, x1:SLIDE_W-0.3, y1:SLIDE_H-0.3};
+  try{
+    const img = getImageEl(src); await waitForImage(img);
+    const w = 160, h = 90, c = document.createElement('canvas'); c.width = w; c.height = h;
+    const cx = c.getContext('2d'); cx.drawImage(img, 0, 0, w, h);
+    const d = cx.getImageData(0,0,w,h).data;
+    const col = new Array(w).fill(0), row = new Array(h).fill(0);
+    for(let y=0;y<h;y++) for(let x=0;x<w;x++){
+      const i = (y*w+x)*4;
+      if((d[i]<235 || d[i+1]<235 || d[i+2]<235) && d[i+3]>40){ col[x]++; row[y]++; }
+    }
+    let l=0; while(l<w && col[l]/h>0.5) l++;
+    let r=0; while(r<w && col[w-1-r]/h>0.5) r++;
+    let t=0; while(t<h && row[t]/w>0.5) t++;
+    let b=0; while(b<h && row[h-1-b]/w>0.5) b++;
+    const pad = 0.15;
+    const cand = {x0: l/w*SLIDE_W + pad, x1: SLIDE_W - r/w*SLIDE_W - pad, y0: t/h*SLIDE_H + pad, y1: SLIDE_H - b/h*SLIDE_H - pad};
+    if(cand.x1-cand.x0 > 4 && cand.y1-cand.y0 > 3) rect = cand;
+  }catch(e){}
+  return (_safeRectCache[src] = rect);
+}
+function freeBBox(elements){
+  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+  const add=(x,y)=>{ x0=Math.min(x0,x); y0=Math.min(y0,y); x1=Math.max(x1,x); y1=Math.max(y1,y); };
+  elements.forEach(el=>{
+    if(el.kind==='line'){ add(el.x1,el.y1); add(el.x2,el.y2); return; }
+    const th=(el.rot||0)*Math.PI/180, c=Math.cos(th), s=Math.sin(th), cx=el.x+el.w/2, cy=el.y+el.h/2;
+    [[-1,-1],[1,-1],[1,1],[-1,1]].forEach(([a,b])=>{
+      const dx=a*el.w/2, dy=b*el.h/2; add(cx+dx*c-dy*s, cy+dx*s+dy*c);
+    });
+  });
+  if(!isFinite(x0)) return null;
+  return {x:x0, y:y0, w:Math.max(0.01,x1-x0), h:Math.max(0.01,y1-y0)};
+}
+async function computeFreePlacement(slide, theme){
+  const key = theme.bgContent;
+  if(slide._place && slide._placeKey===key) return slide._place;
+  const S = await getSafeRect(theme);
+  const bb = freeBBox(slide.elements) || {x:0,y:0,w:1,h:1};
+  const s0 = Math.min(SLIDE_W/(slide.srcW||SLIDE_W), SLIDE_H/(slide.srcH||SLIDE_H));
+  const Sw = S.x1-S.x0, Sh = S.y1-S.y0;
+  let sc = s0;
+  if(bb.w*sc > Sw || bb.h*sc > Sh) sc = Math.min(Sw/bb.w, Sh/bb.h);
+  const tx = (S.x0 + Sw/2) - (bb.x + bb.w/2)*sc;
+  const top = bb.y*sc, bottom = (bb.y+bb.h)*sc;
+  const lo = S.y0 - top, hi = S.y1 - bottom;
+  const ty = Math.min(Math.max(0, lo), hi);
+  slide._place = {sc, tx, ty};
+  slide._placeKey = key;
+  return slide._place;
+}
+
+/* ---------- dibujo en canvas ---------- */
+function freeFontFam(f){ return '"' + String(f||'Arial').replace(/"/g,'') + '", Arial, sans-serif'; }
+function freeLayoutText(ctx, tx, maxW, IN){
+  const lines = [];
+  const fs = tx.fontScale || 1;
+  tx.paras.forEach(p=>{
+    let cur = {items:[], w:0, h:0, align:p.align};
+    const push = ()=>{
+      if(!cur.h) cur.h = (p.emptySize||18)*fs*IN/72*1.2;
+      lines.push(cur); cur = {items:[], w:0, h:0, align:p.align};
+    };
+    p.runs.forEach(run=>{
+      if(run.br){ push(); return; }
+      const px = run.size*fs*IN/72;
+      const font = (run.italic?'italic ':'') + (run.bold?'700 ':'400 ') + px + 'px ' + freeFontFam(run.font);
+      ctx.font = font;
+      run.text.split(/(\s+)/).forEach(wd=>{
+        if(wd==='') return;
+        const ww = ctx.measureText(wd).width;
+        const isSpace = wd.trim()==='';
+        if(!isSpace && cur.items.length && cur.w + ww > maxW) push();
+        if(isSpace && cur.items.length===0) return;
+        cur.items.push({t:wd, font, color:run.color, w:ww, px}); cur.w += ww; cur.h = Math.max(cur.h, px*1.2);
+      });
+    });
+    push();
+  });
+  return lines;
+}
+function freeDrawTextBlock(ctx, tx, x, y, w, h, IN){
+  const iw = Math.max(1, w - (tx.ins.l+tx.ins.r)*IN);
+  const lines = freeLayoutText(ctx, tx, iw, IN);
+  const total = lines.reduce((a,l)=>a+l.h, 0);
+  const ih = h - (tx.ins.t+tx.ins.b)*IN;
+  let cy = y + tx.ins.t*IN + (tx.anchor==='ctr' ? (ih-total)/2 : (tx.anchor==='b' ? ih-total : 0));
+  ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+  lines.forEach(l=>{
+    let cx = x + tx.ins.l*IN;
+    if(l.align==='ctr') cx += (iw - l.w)/2; else if(l.align==='r') cx += iw - l.w;
+    l.items.forEach(it=>{ ctx.font = it.font; ctx.fillStyle = '#'+it.color; ctx.fillText(it.t, cx, cy + l.h*0.8); cx += it.w; });
+    cy += l.h;
+  });
+}
+function freePath(ctx, geom, x, y, w, h){
+  ctx.beginPath();
+  if(geom==='ellipse') ctx.ellipse(x+w/2, y+h/2, Math.abs(w/2), Math.abs(h/2), 0, 0, Math.PI*2);
+  else if(geom==='roundRect'){
+    const r = Math.min(w,h)*0.16667;
+    ctx.moveTo(x+r,y); ctx.lineTo(x+w-r,y); ctx.arcTo(x+w,y,x+w,y+r,r); ctx.lineTo(x+w,y+h-r); ctx.arcTo(x+w,y+h,x+w-r,y+h,r);
+    ctx.lineTo(x+r,y+h); ctx.arcTo(x,y+h,x,y+h-r,r); ctx.lineTo(x,y+r); ctx.arcTo(x,y,x+r,y,r); ctx.closePath();
+  }
+  else if(geom==='triangle'){ ctx.moveTo(x+w/2,y); ctx.lineTo(x+w,y+h); ctx.lineTo(x,y+h); ctx.closePath(); }
+  else ctx.rect(x,y,w,h);
+}
+function freeStrokeStyle(ctx, ln, IN){
+  const lw = Math.max(0.8, ln.w*IN/72);
+  ctx.strokeStyle = '#'+ln.color; ctx.lineWidth = lw;
+  const d = ln.dash;
+  if(d==='dash'||d==='lgDash'||d==='sysDash') ctx.setLineDash([lw*4, lw*3]);
+  else if(d==='dot'||d==='sysDot') ctx.setLineDash([lw, lw*2]);
+  else ctx.setLineDash([]);
+  return lw;
+}
+function freeArrow(ctx, x, y, ang, lw, color){
+  const L = Math.max(8, lw*3.6), W = L*0.62;
+  ctx.save(); ctx.translate(x,y); ctx.rotate(ang); ctx.setLineDash([]); ctx.fillStyle = '#'+color;
+  ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(-L,-W/2); ctx.lineTo(-L,W/2); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+function freeLoadImg(el){
+  if(el._im) return el._im;
+  return (el._im = new Promise(res=>{ const im = new Image(); im.onload=()=>res(im); im.onerror=()=>res(null); im.src = el.dataURL; }));
+}
+async function drawFreeCanvas(ctx, slide, theme, IN){
+  const pl = await computeFreePlacement(slide, theme);
+  ctx.save();
+  ctx.translate(pl.tx*IN, pl.ty*IN); ctx.scale(pl.sc, pl.sc);
+  for(const el of slide.elements){
+    if(el.kind==='img'){
+      const im = await freeLoadImg(el);
+      if(im) ctx.drawImage(im, el.x*IN, el.y*IN, el.w*IN, el.h*IN);
+    }
+    else if(el.kind==='applabel'){
+      const isStore = el.style==='store';
+      let fs = el.size;
+      ctx.fillStyle = '#' + (isStore ? (theme.storeTitleColor||'333333') : (theme.dateColor||'555555'));
+      const mk = s=> (isStore?'700 ':'400 ') + (s*IN/72) + 'px Arial, sans-serif';
+      ctx.font = mk(fs);
+      while(ctx.measureText(el.text).width > (el.w+0.8)*IN && fs > 7){ fs -= 1; ctx.font = mk(fs); }
+      ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+      ctx.fillText(el.text, (el.x+el.w/2)*IN, (el.y+el.h*0.72)*IN);
+    }
+    else if(el.kind==='line'){
+      const lw = freeStrokeStyle(ctx, el, IN);
+      ctx.beginPath(); ctx.moveTo(el.x1*IN, el.y1*IN); ctx.lineTo(el.x2*IN, el.y2*IN); ctx.stroke();
+      const ang = Math.atan2(el.y2-el.y1, el.x2-el.x1);
+      if(el.tail && el.tail!=='none') freeArrow(ctx, el.x2*IN, el.y2*IN, ang, lw, el.color);
+      if(el.head && el.head!=='none') freeArrow(ctx, el.x1*IN, el.y1*IN, ang+Math.PI, lw, el.color);
+    }
+    else if(el.kind==='shape'){
+      ctx.save();
+      ctx.translate((el.x+el.w/2)*IN, (el.y+el.h/2)*IN);
+      if(el.rot) ctx.rotate(el.rot*Math.PI/180);
+      const w = el.w*IN, h = el.h*IN;
+      ctx.save();
+      if(el.flipH) ctx.scale(-1,1);
+      if(el.flipV) ctx.scale(1,-1);
+      if(el.fill || el.line){
+        freePath(ctx, el.geom, -w/2, -h/2, w, h);
+        if(el.fill){ ctx.fillStyle = '#'+el.fill; ctx.fill(); }
+        if(el.line){ freeStrokeStyle(ctx, el.line, IN); ctx.stroke(); }
+      }
+      ctx.restore();
+      if(el.text) freeDrawTextBlock(ctx, el.text, -w/2, -h/2, w, h, IN);
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
+/* ---------- PPTX ---------- */
+function freeAlign(a){ return a==='ctr' ? 'center' : (a==='r' ? 'right' : 'left'); }
+async function addFreePptx(s, pptx, slide, theme){
+  const pl = await computeFreePlacement(slide, theme);
+  const X = v=>v*pl.sc+pl.tx, Y = v=>v*pl.sc+pl.ty, L = v=>v*pl.sc;
+  for(const el of slide.elements){
+    if(el.kind==='img'){
+      s.addImage({data: el.dataURL, x:X(el.x), y:Y(el.y), w:L(el.w), h:L(el.h)});
+    }
+    else if(el.kind==='applabel'){
+      const isStore = el.style==='store';
+      s.addText(el.text, {x:X(el.x), y:Y(el.y), w:L(el.w), h:L(el.h), fontSize:Math.max(7, el.size*pl.sc), fontFace:'Arial', bold:isStore,
+        color:(isStore ? (theme.storeTitleColor||'333333') : (theme.dateColor||'555555')), align:'center', valign:'middle', fit:'shrink'});
+    }
+    else if(el.kind==='line'){
+      const A = (el.x1 < el.x2 || (el.x1===el.x2 && el.y1<=el.y2)) ? {x:el.x1,y:el.y1,e:el.head} : {x:el.x2,y:el.y2,e:el.tail};
+      const B = (A.x===el.x1 && A.y===el.y1) ? {x:el.x2,y:el.y2,e:el.tail} : {x:el.x1,y:el.y1,e:el.head};
+      const arrow = e=> (!e || e==='none') ? 'none' : (e==='diamond' ? 'diamond' : (e==='oval' ? 'oval' : (e==='stealth' ? 'stealth' : 'triangle')));
+      const opt = {x:X(Math.min(A.x,B.x)), y:Y(Math.min(A.y,B.y)), w:L(Math.abs(B.x-A.x)), h:L(Math.abs(B.y-A.y)),
+        line:{color:el.color, width:Math.max(0.5, el.w*pl.sc), beginArrowType:arrow(A.e), endArrowType:arrow(B.e)}};
+      if(el.dash==='dash'||el.dash==='lgDash'||el.dash==='sysDash') opt.line.dashType = 'dash';
+      else if(el.dash==='dot'||el.dash==='sysDot') opt.line.dashType = 'sysDot';
+      if(B.y < A.y) opt.flipV = true;
+      s.addShape(pptx.ShapeType.line, opt);
+    }
+    else if(el.kind==='shape'){
+      const shapeType = el.geom==='roundRect' ? pptx.ShapeType.roundRect : (el.geom==='ellipse' ? pptx.ShapeType.ellipse : (el.geom==='triangle' ? pptx.ShapeType.triangle : pptx.ShapeType.rect));
+      const base = {x:X(el.x), y:Y(el.y), w:L(el.w), h:L(el.h)};
+      if(el.rot) base.rotate = el.rot;
+      if(el.flipH) base.flipH = true;
+      if(el.flipV) base.flipV = true;
+      const fillOpt = el.fill ? {color:el.fill} : {color:'FFFFFF', transparency:100};
+      const lineOpt = el.line ? {color:el.line.color, width:Math.max(0.5, el.line.w*pl.sc), dashType:(/dash/i.test(el.line.dash||'') ? 'dash' : 'solid')} : {type:'none'};
+      if(el.text){
+        const t = el.text, fsx = (t.fontScale||1)*pl.sc;
+        const runs = [];
+        t.paras.forEach((p,pi)=>{
+          const last = pi===t.paras.length-1;
+          if(!p.runs.length){ runs.push({text:' ', options:{fontSize:Math.max(6,(p.emptySize||18)*fsx), align:freeAlign(p.align), breakLine:!last}}); return; }
+          p.runs.forEach((r,ri)=>{
+            if(r.br){ runs.push({text:'', options:{breakLine:true}}); return; }
+            runs.push({text:r.text, options:{fontSize:Math.max(6,r.size*fsx), bold:r.bold, italic:r.italic, color:r.color, fontFace:r.font, align:freeAlign(p.align),
+              breakLine: (ri===p.runs.length-1 && !last)}});
+          });
+        });
+        const o = Object.assign({}, base, {shape:shapeType, valign:(t.anchor==='ctr'?'middle':(t.anchor==='b'?'bottom':'top')),
+          margin:[t.ins.l*72*pl.sc, t.ins.r*72*pl.sc, t.ins.b*72*pl.sc, t.ins.t*72*pl.sc]});
+        if(el.fill) o.fill = fillOpt;
+        o.line = lineOpt;
+        s.addText(runs, o);
+      } else {
+        s.addShape(shapeType, Object.assign({}, base, {fill:fillOpt, line:lineOpt}));
+      }
+    }
+  }
+}
+
 const PX_PER_IN = 130;
 async function drawSlide(slide, design, skippedOut){
   const theme = getActiveTheme(design);
@@ -3884,12 +4380,13 @@ async function drawSlide(slide, design, skippedOut){
       ctx.font = '700 ' + (tcfg.fontSize*1.18) + 'px ' + tcfg.fontFamily + ', sans-serif';
       ctx.fillText(slide.title.toUpperCase(), (tcfg.x+tcfg.w)*IN, tcfg.y*IN + tcfg.fontSize*1.4);
     }
-    const n = slide.photos.length;
+    if(slide.free) await drawFreeCanvas(ctx, slide, theme, IN);
+    const n = slide.free ? 1 : slide.photos.length;
     const layout = getContentLayout(slide, n);
     const slots = getSlideSlots(slide, layout);
     const dateSlots = layout.dates;
     for(let i=0;i<slots.length;i++){
-      const p = slide.photos[i];
+      const p = slide.free ? null : slide.photos[i];
       if(!p) continue;
       let dataURL = p.dataURL;
       if(!dataURL && p.file){
@@ -4138,7 +4635,7 @@ function getReskinSampleContentSlide(){
   if(!slide) return null;
   const useElementTitle = document.getElementById('reskinUseElementTitle').checked;
   const elementName = document.getElementById('reskinElementName').value.trim();
-  if(useElementTitle && elementName) slide = Object.assign({}, slide, {title: elementName});
+  if(useElementTitle && elementName && !slide.freeShapes) slide = Object.assign({}, slide, {title: elementName});
   return slide;
 }
 
@@ -4280,12 +4777,17 @@ async function buildPptxFile(slideModel, filename, onProgress){
           fontSize:tcfg.fontSize, fontFace:tcfg.fontFamily, bold:true, color:(tcfg.color||theme.contentTitleColor), align:'right', valign:'middle'
         });
       }
-      const n = slide.photos.length;
+      if(slide.free){
+        await addFreePptx(s, pptx, slide, theme);
+        done += slide.photos.length;
+        if(onProgress) onProgress(done, totalPhotos);
+      }
+      const n = slide.free ? 1 : slide.photos.length;
       const layout = getContentLayout(slide, n);
       const slots = getSlideSlots(slide, layout);
       const dateSlots = layout.dates;
       for(let i=0;i<slots.length;i++){
-        const p = slide.photos[i];
+        const p = slide.free ? null : slide.photos[i];
         if(!p) continue;
         let dataURL = p.dataURL;
         if(!dataURL && p.file){
@@ -4571,7 +5073,10 @@ async function extractContentSlidesFromPptx(file, onProgress){
   }
   if(slidePaths.length===0) throw new Error('No se encontraron diapositivas en el archivo.');
 
-  const SLIDE_AREA_EMU = 12192000 * 6858000;
+  const sz = presXml.match(/<p:sldSz[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/);
+  const srcW = sz ? (+sz[1])/FREE_EMU : SLIDE_W, srcH = sz ? (+sz[2])/FREE_EMU : SLIDE_H;
+  const SLIDE_AREA = srcW*srcH;
+  const fctx = await buildFreeParseCtx(zip);
   const results = [];
   for(let si=0; si<slidePaths.length; si++){
     const slidePath = slidePaths[si];
@@ -4584,157 +5089,94 @@ async function extractContentSlidesFromPptx(file, onProgress){
     const relsFile = zip.file(relsPath);
     if(relsFile){
       const relsXml = await relsFile.async('text');
-      [...relsXml.matchAll(/<Relationship[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"/g)].forEach(m=>{
-        mediaMap[m[1]] = m[2];
-      });
+      [...relsXml.matchAll(/<Relationship[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"/g)].forEach(m=>{ mediaMap[m[1]] = m[2]; });
     }
-    const picBlocks = [...xml.matchAll(/<p:pic>[\s\S]*?<\/p:pic>/g)].map(m=>m[0]);
-    const images = [];
-    for(const block of picBlocks){
-      const embedM = block.match(/r:embed="([^"]+)"/);
-      if(!embedM) continue;
-      const xfrmM = block.match(/<a:off x="(-?\d+)" y="(-?\d+)"\s*\/>\s*<a:ext cx="(\d+)" cy="(\d+)"\s*\/>/);
-      let px=null, py=null, pcx=null, pcy=null;
-      if(xfrmM){
-        px=+xfrmM[1]; py=+xfrmM[2]; pcx=+xfrmM[3]; pcy=+xfrmM[4];
-        const ratio = (pcx * pcy) / SLIDE_AREA_EMU;
-        if(ratio > 0.85) continue; // likely a full-slide background/template image, skip
-      }
-      const target = mediaMap[embedM[1]];
+    // Todas las formas (fotos, figuras, líneas, textos) con su posición original
+    const raw = [];
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    const tree = doc.getElementsByTagNameNS('*','spTree')[0];
+    if(tree){
+      const layoutPh = await freeLayoutPhLookup(zip, slidePath);
+      freeParseShapes(tree, {sx:1, sy:1, ox:0, oy:0}, fctx, raw, layoutPh);
+    }
+    // Fotos de contenido (se descartan fondos de pantalla completa y logos pequeños)
+    const photos = [];
+    for(const e of raw.filter(r=>r.kind==='pic')){
+      if((e.w*e.h)/SLIDE_AREA > 0.85) continue;
+      const target = mediaMap[e.embed];
       if(!target) continue;
       const mediaPath = normalizeZipPath('ppt/slides/' + target);
       const mf = zip.file(mediaPath);
       if(!mf) continue;
       const ext = (mediaPath.split('.').pop() || 'jpg').toLowerCase();
       const mime = ext==='png' ? 'image/png' : ext==='gif' ? 'image/gif' : 'image/jpeg';
-      const base64 = await mf.async('base64');
-      const rawDataURL = 'data:'+mime+';base64,'+base64;
+      const rawDataURL = 'data:'+mime+';base64,'+(await mf.async('base64'));
       const dims = await getImageDims(rawDataURL);
-      if(dims.w < 250 || dims.h < 250) continue; // likely a small logo/icon, skip
+      if(dims.w < 250 || dims.h < 250) continue;
       try{
-        const compressed = await compressDataURL(rawDataURL, 1400, 0.8);
-        images.push({dataURL:compressed, x:px, y:py, cx:pcx, cy:pcy});
-      }catch(e){ /* skip unreadable image */ }
+        const hasCrop = e.crop.l || e.crop.t || e.crop.r || e.crop.b;
+        const dataURL = hasCrop ? await freeCropCompress(rawDataURL, e.crop, 1400, 0.8) : await compressDataURL(rawDataURL, 1400, 0.8);
+        photos.push({kind:'img', dataURL, x:e.x, y:e.y, w:e.w, h:e.h});
+      }catch(err){ /* foto ilegible: se omite */ }
     }
+    const textShapes = raw.filter(r=>r.kind==='shape' && r.text).map(r=>({
+      ref:r,
+      text: r.text.paras.map(p=>p.runs.filter(x=>!x.br).map(x=>x.text).join('')).join(' ').replace(/\s+/g,' ').trim()
+    })).filter(t=>t.text);
 
-    // Orden de lectura: de arriba hacia abajo y, dentro de cada fila, de
-    // izquierda a derecha (antes quedaban en el orden interno del archivo).
-    {
-      const pos = images.filter(im=>im.x!==null && im.y!==null);
-      const rest = images.filter(im=>im.x===null || im.y===null);
-      pos.sort((a,b)=>(a.y+a.cy/2)-(b.y+b.cy/2));
-      const medH = pos.length ? pos.map(im=>im.cy).sort((a,b)=>a-b)[Math.floor(pos.length/2)] : 0;
-      const rowsArr = [];
-      pos.forEach(im=>{
-        const cy = im.y + im.cy/2;
-        const last = rowsArr[rowsArr.length-1];
-        if(last && Math.abs(cy - last.cy) <= medH*0.4) last.items.push(im);
-        else rowsArr.push({cy, items:[im]});
-      });
-      rowsArr.forEach(r=>r.items.sort((a,b)=>a.x-b.x));
-      images.length = 0;
-      rowsArr.forEach(r=>r.items.forEach(im=>images.push(im)));
-      rest.forEach(im=>images.push(im));
-    }
-
-    // Text boxes on the slide (store/photo captions, or a slide title) — matched
-    // to the nearest photo by horizontal position so they land back in the
-    // correct spot instead of being discarded.
-    const spBlocks = [...xml.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)].map(m=>m[0]);
-    const textBoxes = [];
-    for(const block of spBlocks){
-      const tParts = [...block.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map(m=>decodeXmlEntities(m[1]).trim()).filter(Boolean);
-      if(!tParts.length) continue;
-      const text = tParts.join(' ').trim();
-      if(!text) continue;
-      const xfrmM = block.match(/<a:off x="(-?\d+)" y="(-?\d+)"\s*\/>\s*<a:ext cx="(\d+)" cy="(\d+)"\s*\/>/);
-      textBoxes.push(xfrmM ? {text, x:+xfrmM[1], y:+xfrmM[2], cx:+xfrmM[3], cy:+xfrmM[4]} : {text, x:null, y:null, cx:null, cy:null});
-    }
-    // Cada texto se empareja con la foto más cercana horizontalmente, sin
-    // importar si está arriba o abajo de ella: así el nombre de cada tienda
-    // (normalmente arriba de su foto) se conserva junto a esa foto en vez de
-    // perderse o mezclarse en un único título compartido. Solo un texto que
-    // no calce cerca de ninguna foto (p. ej. un título general de la
-    // diapositiva) queda como "huérfano" y pasa a ser el título superior.
-    // Cada texto se empareja con la foto más cercana (combinando distancia
-    // horizontal y vertical) en vez de solo la más cercana en orden de
-    // aparición: así, cuando una diapositiva tiene un título general arriba
-    // de todo (ej. "ATE") ADEMÁS de un nombre pegado a cada foto (ej.
-    // "HERBAL", "OLD SPICE"), los nombres de foto —que están mucho más cerca
-    // de su foto— se asignan primero y el título general queda libre para
-    // convertirse en el título de la diapositiva en vez de robarle el cupo
-    // a una de las fotos.
-    const labels = new Array(images.length).fill(null);
-    const usedText = new Set();
-    const candidates = [];
-    textBoxes.forEach(t=>{
-      if(t.x===null) return;
-      const tcx = t.x + t.cx/2;
-      images.forEach((img,idx)=>{
-        if(img.x===null) return;
-        const hDist = Math.abs(tcx - (img.x + img.cx/2));
-        if(hDist > Math.max(img.cx * 0.6, 300000)) return; // demasiado lejos en horizontal
-        const gap = (t.y < img.y) ? (img.y - (t.y + t.cy)) : (t.y - (img.y + img.cy));
-        if(gap > Math.max(img.cy * 0.18, 400000)) return; // demasiado lejos en vertical: probablemente un título general, no una etiqueta de esta foto
-        candidates.push({t, idx, dist: hDist + Math.max(gap, 0)});
-      });
-    });
-    candidates.sort((a,b)=>a.dist-b.dist);
-    candidates.forEach(c=>{
-      if(usedText.has(c.t) || labels[c.idx]) return;
-      const img = images[c.idx];
-      const position = (c.t.y!==null && c.t.y < img.y) ? 'above' : 'below';
-      labels[c.idx] = {text: c.t.text, position};
-      usedText.add(c.t);
-    });
-    const orphanTitle = textBoxes.find(t=>!usedText.has(t));
-    const slideTitle = orphanTitle ? orphanTitle.text : '';
-
-    if(images.length){
-      // Antes se reagrupaban las fotos usando el valor de "Fotos por diapositiva"
-      // del paso 2 (un ajuste pensado para fotos de auditoría nuevas), lo cual
-      // no tiene relación con cuántas fotos traía cada diapositiva del PPTX
-      // subido. Eso hacía que, por ejemplo, una sola foto grande terminara
-      // compartiendo diapositiva con otra y se viera reducida/deformada.
-      // Ahora respetamos la cantidad real de fotos que había en cada
-      // diapositiva original (con un máximo de 4, que es lo que soportan las
-      // plantillas), para conservar su tamaño y proporción tal como estaban.
-      // Se mantienen TODAS las fotos que traía la diapositiva (hasta 8 por
-      // diapositiva; si hay más, se reparten en partes iguales), ordenadas
-      // con la distribución del diseño (4 = 2x2, 5 a 8 = dos filas).
-      const nParts = Math.ceil(images.length / 8);
-      const perSlide = Math.max(1, Math.ceil(images.length / nParts));
-      for(let i=0;i<images.length;i+=perSlide){
-        const group = [];
-        let groupHasBelowLabel = false;
-        for(let j=0;j<perSlide;j++){
-          const img = images[i+j];
-          if(!img) continue;
-          const lbl = labels[i+j];
-          const isAbove = lbl && lbl.position === 'above';
-          const isBelow = lbl && lbl.position === 'below';
-          if(isBelow) groupHasBelowLabel = true;
-          group.push({
-            dataURL: img.dataURL,
-            label: isBelow ? lbl.text : '',     // se dibuja debajo de la foto, con el formato de fecha/leyenda
-            tienda: isAbove ? lbl.text : ''      // se dibuja arriba de la foto, con el formato de nombre de tienda
-          });
-        }
-        results.push({
-          type:'content',
-          title: i===0 ? slideTitle : '', // el título real (si existía) se conserva solo en la primera sub-diapositiva
-          footer:'',
-          showDate: groupHasBelowLabel, // reutiliza el slot de etiqueta bajo cada foto para leyendas que iban debajo
-          photos: group,
-          reskin: true // en reformateo mantenemos el mismo tamaño de recuadro para todas las fotos
+    if(photos.length){
+      // Cada texto se empareja con la foto más cercana (distancia horizontal + vertical): el nombre
+      // pegado a cada foto queda con ella, y un título general queda libre para ser el título.
+      const labels = new Array(photos.length).fill(null);
+      const used = new Set();
+      const cands = [];
+      textShapes.forEach(t=>{
+        const r = t.ref, tcx = r.x + r.w/2;
+        photos.forEach((ph, idx)=>{
+          const hDist = Math.abs(tcx - (ph.x + ph.w/2));
+          if(hDist > Math.max(ph.w*0.6, 0.328)) return;
+          const gap = (r.y < ph.y) ? (ph.y - (r.y + r.h)) : (r.y - (ph.y + ph.h));
+          if(gap > Math.max(ph.h*0.18, 0.4374)) return;
+          cands.push({t, idx, dist: hDist + Math.max(gap, 0)});
         });
+      });
+      cands.sort((a,b)=>a.dist-b.dist);
+      cands.forEach(c=>{
+        if(used.has(c.t) || labels[c.idx]) return;
+        const ph = photos[c.idx];
+        labels[c.idx] = {text:c.t.text, position: (c.t.ref.y < ph.y) ? 'above' : 'below'};
+        used.add(c.t);
+      });
+      const orphan = textShapes.find(t=>!used.has(t));
+      const elements = photos.slice();
+      labels.forEach((lb, idx)=>{
+        if(!lb) return;
+        const ph = photos[idx];
+        const w = Math.max(ph.w, 1.8);
+        elements.push({kind:'applabel', style: lb.position==='above' ? 'store' : 'date', text: lb.text,
+          x: ph.x + ph.w/2 - w/2, w, h: 0.3,
+          y: lb.position==='above' ? ph.y - 0.34 : ph.y + ph.h + 0.03,
+          size: lb.position==='above' ? (ph.w >= 2.2 ? 14 : 11) : (ph.w >= 2.2 ? 12 : 10)});
+      });
+      results.push({
+        type:'content', free:true, reskin:true, srcW, srcH,
+        title: orphan ? orphan.text : '', footer:'', showDate:false,
+        photos: photos.map(p=>({dataURL:p.dataURL})), elements
+      });
+    } else if(si === 0){
+      // La primera diapositiva sin fotos es la portada/título del archivo original: se descarta
+      const t = textShapes.map(x=>x.text).join(' ').slice(0,80);
+      log('Portada del archivo original descartada' + (t ? ': "'+t+'"' : '') + '.');
+    } else {
+      const graphic = raw.filter(r=> r.kind==='line' || (r.kind==='shape' && (r.fill || r.line)));
+      if(graphic.length >= 2 || textShapes.length >= 4){
+        // Diagrama / medidas / bloques de texto: se pasan tal cual, en la misma posición relativa
+        const elements = raw.filter(r=>r.kind!=='pic');
+        results.push({type:'content', free:true, freeShapes:true, reskin:true, srcW, srcH, title:'', footer:'', showDate:false, photos:[], elements});
+      } else if(textShapes.length){
+        const text = textShapes.map(t=>t.text).join(' ');
+        if(text) results.push({type:'store', tienda:text, elementos:null});
       }
-    } else if(textBoxes.length){
-      // Diapositiva sin fotos (portada/divisor con solo texto, ej. "CABECERA CLASICA"):
-      // se conserva como diapositiva divisoria de tienda, con el texto original
-      // pero con la tipografía/diseño del destino en vez de descartarla.
-      const text = textBoxes.map(t=>t.text).filter(Boolean).join(' ');
-      if(text) results.push({type:'store', tienda:text, elementos:null});
     }
     if(onProgress) onProgress(si+1, slidePaths.length);
   }
@@ -4745,31 +5187,83 @@ function countReskinImages(model){
   return model.reduce((s,sl)=> s + (sl.photos ? sl.photos.filter(Boolean).length : 0), 0);
 }
 
-async function handleReskinFile(file){
-  reskinFile = file;
-  reskinSlideModel = null;
-  document.getElementById('btnReskinGenerate').disabled = true;
+/* ===== Archivos subidos en "Aplicar formato": lista, quitar, unificar ===== */
+let reskinFiles = [];      // {id, file, name, model, status:'reading'|'ok'|'error', msg}
+let reskinSeq = 0;
+function renderReskinFileList(){
+  const box = document.getElementById('reskinFileList');
+  if(!box) return;
+  box.innerHTML = '';
+  reskinFiles.forEach(f=>{
+    const row = document.createElement('div');
+    row.className = 'rsk-file';
+    const info = document.createElement('div');
+    info.className = 'rsk-info';
+    const nm = document.createElement('div');
+    nm.className = 'rsk-name'; nm.textContent = f.name; nm.title = f.name;
+    const meta = document.createElement('div');
+    meta.className = 'rsk-meta';
+    if(f.status==='reading') meta.textContent = f.msg || 'Leyendo...';
+    else if(f.status==='error'){ meta.textContent = 'Error: ' + f.msg; meta.classList.add('err'); }
+    else if(!f.model.length){ meta.textContent = 'Sin contenido utilizable'; meta.classList.add('err'); }
+    else meta.textContent = f.model.length + ' diapositivas de contenido · ' + countReskinImages(f.model) + ' fotos';
+    info.appendChild(nm); info.appendChild(meta);
+    const x = document.createElement('button');
+    x.type = 'button'; x.className = 'rsk-x'; x.title = 'Quitar este archivo'; x.innerHTML = UPM_X;
+    x.onclick = ()=> removeReskinFile(f.id);
+    row.appendChild(info); row.appendChild(x);
+    box.appendChild(row);
+  });
+  const mergeRow = document.getElementById('reskinMergeRow');
+  const ready = reskinFiles.filter(f=>f.model && f.model.length).length;
+  if(mergeRow) mergeRow.style.display = ready >= 2 ? '' : 'none';
+}
+function refreshReskinModel(){
+  const ready = reskinFiles.filter(f=>f.model && f.model.length);
+  reskinSlideModel = ready.length ? ready.reduce((a,f)=>a.concat(f.model), []) : null;
   const summary = document.getElementById('reskinSummary');
-  summary.textContent = 'Leyendo "'+file.name+'"...';
-  try{
-    reskinSlideModel = await extractContentSlidesFromPptx(file, (done,total)=>{
-      summary.textContent = 'Leyendo "'+file.name+'"... (' + done + '/' + total + ' diapositivas)';
-    });
-    const nImgs = countReskinImages(reskinSlideModel);
-    if(reskinSlideModel.length === 0){
-      summary.textContent = 'No se encontró contenido utilizable en "'+file.name+'". Revisa que el archivo tenga fotos o texto que no sea solo el fondo/plantilla.';
-      log('Reformatear PPT: no se encontró contenido utilizable en "'+file.name+'".');
-      return;
+  const reading = reskinFiles.some(f=>f.status==='reading');
+  if(!reskinFiles.length) summary.textContent = 'Ningún archivo cargado.';
+  else if(reading) summary.textContent = 'Leyendo archivo(s)...';
+  else if(!ready.length) summary.textContent = 'No se encontró contenido utilizable. Revisa que el archivo tenga fotos o texto que no sea solo el fondo/plantilla.';
+  else summary.textContent = ready.length + (ready.length===1 ? ' archivo' : ' archivos') + ' · ' + reskinSlideModel.length + ' diapositivas de contenido · ' + countReskinImages(reskinSlideModel) + ' fotos detectadas.';
+  document.getElementById('btnReskinGenerate').disabled = !(ready.length && !reading);
+  renderReskinFileList();
+  if(typeof scheduleLivePreview === 'function') scheduleLivePreview();
+}
+function removeReskinFile(id){
+  if(genCtl.running && genCtl.flow==='existente') return;
+  const i = reskinFiles.findIndex(f=>f.id===id);
+  if(i<0) return;
+  log('Archivo quitado: ' + reskinFiles[i].name);
+  reskinFiles.splice(i,1);
+  refreshReskinModel();
+}
+async function addReskinFiles(files){
+  const added = [];
+  files.forEach(f=>{
+    if(!/\.pptx$/i.test(f.name)) return;
+    if(reskinFiles.some(x=>x.name===f.name && x.file.size===f.size)) return;
+    const e = {id:++reskinSeq, file:f, name:f.name, model:null, status:'reading', msg:''};
+    reskinFiles.push(e); added.push(e);
+  });
+  if(!added.length) return;
+  refreshReskinModel();
+  for(const e of added){
+    try{
+      const model = await extractContentSlidesFromPptx(e.file, (d,t)=>{ e.msg = 'Leyendo... (' + d + '/' + t + ' diapositivas)'; renderReskinFileList(); });
+      if(reskinFiles.indexOf(e) < 0) continue;
+      e.model = model; e.status = 'ok';
+      log('Reformatear PPT: "' + e.name + '" listo (' + countReskinImages(model) + ' fotos).');
+    }catch(err){
+      if(reskinFiles.indexOf(e) < 0) continue;
+      e.model = []; e.status = 'error'; e.msg = errMsg(err);
+      log('Error leyendo PPTX subido: ' + e.msg);
     }
-    summary.textContent = '"'+file.name+'": ' + reskinSlideModel.length + ' diapositivas de contenido · ' + nImgs + ' fotos detectadas.';
-    document.getElementById('btnReskinGenerate').disabled = false;
-    log('Reformatear PPT: "'+file.name+'" listo (' + nImgs + ' fotos).');
-  }catch(err){
-    const msg = errMsg(err);
-    summary.textContent = 'Error leyendo el archivo: ' + msg;
-    log('Error leyendo PPTX subido: ' + msg);
+    refreshReskinModel();
   }
 }
+function handleReskinFile(file){ return addReskinFiles([file]); }
 
 function chunkReskinSlides(model, size, hasCoverGracias){
   if(!hasCoverGracias){
@@ -4786,53 +5280,74 @@ function onReskinTitleModeChange(){
 }
 
 async function generateReskin(kind){
-  if(!reskinSlideModel || reskinSlideModel.length===0){ alert('Primero sube un PPT válido con contenido.'); return; }
+  const ready = reskinFiles.filter(f=>f.model && f.model.length);
+  if(!ready.length){ alert('Primero sube un PPT válido con contenido.'); return; }
   if(genCtl.running) return;
   const btn = document.getElementById('btnReskinGenerate');
   btn.disabled = true;
   genStart('existente', kind);
   try{
-    startZip('reskinZipOutput');
-    let model = reskinSlideModel.slice();
+    const addCG = document.getElementById('reskinAddCoverGracias').checked;
+    const lines = document.getElementById('pptTitle').value.split('\n').filter(l=>l.trim().length);
     const useElementTitle = document.getElementById('reskinUseElementTitle').checked;
     const elementName = document.getElementById('reskinElementName').value.trim();
-    if(useElementTitle && elementName){
-      model = model.map(s=> s.type==='content' ? Object.assign({}, s, {title: elementName}) : s);
+    const merge = ready.length > 1 && document.getElementById('reskinMerge').checked;
+    const cleanBase = n => ((n.replace(/\.pptx$/i,'') || 'Presentacion').replace(/[^a-zA-Z0-9 _-]/g,'').replace(/\s+/g,'_').slice(0,40) || 'Presentacion');
+    let jobs;
+    if(merge){
+      jobs = [{name:'Presentacion_unificada_formateado', slides: ready.reduce((a,f)=>a.concat(f.model), [])}];
+    } else {
+      const used = {};
+      jobs = ready.map(f=>{
+        let b = cleanBase(f.name) + '_formateado';
+        if(used[b]){ used[b]++; b += '_' + used[b]; } else used[b] = 1;
+        return {name:b, slides:f.model};
+      });
     }
-    if(document.getElementById('reskinAddCoverGracias').checked){
-      const lines = document.getElementById('pptTitle').value.split('\n').filter(l=>l.trim().length);
-      model = [{type:'cover', lines}, ...model, {type:'gracias'}];
-    }
-    const baseTitle = (reskinFile.name.replace(/\.pptx$/i,'') || 'Presentacion').replace(/[^a-zA-Z0-9 _-]/g,'').replace(/\s+/g,'_').slice(0,40) + '_formateado';
+    const zipName = jobs.length===1 ? jobs[0].name : 'Presentaciones_formateadas';
+    startZip('reskinZipOutput');
     const kinds = kind==='both' ? ['pptx','pdf'] : [kind];
     const split = document.getElementById('reskinSplitEvery45').checked;
-    const groups = split ? chunkReskinSlides(model, 45, document.getElementById('reskinAddCoverGracias').checked) : [model];
-    const totalSteps = groups.length * kinds.length;
+    const plan = jobs.map(j=>{
+      let model = j.slides.slice();
+      if(useElementTitle && elementName){
+        model = model.map(s=> (s.type==='content' && !s.freeShapes) ? Object.assign({}, s, {title: elementName}) : s);
+      }
+      if(addCG) model = [{type:'cover', lines}, ...model, {type:'gracias'}];
+      const groups = split ? chunkReskinSlides(model, 45, addCG) : [model];
+      return {name:j.name, groups};
+    });
+    const totalSteps = plan.reduce((a,j)=>a + j.groups.length*kinds.length, 0);
     let stepDone = 0;
-    for(let i=0;i<groups.length;i++){
-      const suffix = groups.length>1 ? ('_' + (i+1)) : '';
-      const partLabel = groups.length>1 ? (' (parte '+(i+1)+'/'+groups.length+')') : '';
-      for(const k of kinds){
-        await genCheckpoint();
-        if(k==='pptx'){
-          await buildPptxFile(groups[i], baseTitle+suffix+'.pptx', (done,total)=>{
-            setProgress(Math.round((stepDone+(total?done/total:1))/totalSteps*100), 'Generando PPTX'+partLabel+'... ('+done+'/'+total+' fotos)');
-          });
-        } else {
-          await buildPdfFile(groups[i], baseTitle+suffix+'.pdf', (done,total)=>{
-            setProgress(Math.round((stepDone+(total?done/total:1))/totalSteps*100), 'Generando PDF'+partLabel+'... ('+done+'/'+total+' diapositivas)');
-          });
+    for(let ji=0; ji<plan.length; ji++){
+      const job = plan[ji];
+      const fileLabel = plan.length>1 ? (' · ' + job.name) : '';
+      for(let i=0;i<job.groups.length;i++){
+        const suffix = job.groups.length>1 ? ('_' + (i+1)) : '';
+        const partLabel = (job.groups.length>1 ? (' (parte '+(i+1)+'/'+job.groups.length+')') : '') + fileLabel;
+        for(const k of kinds){
+          await genCheckpoint();
+          if(k==='pptx'){
+            await buildPptxFile(job.groups[i], job.name+suffix+'.pptx', (done,total)=>{
+              setProgress(Math.round((stepDone+(total?done/total:1))/totalSteps*100), 'Generando PPTX'+partLabel+'... ('+done+'/'+total+' fotos)');
+            });
+          } else {
+            await buildPdfFile(job.groups[i], job.name+suffix+'.pdf', (done,total)=>{
+              setProgress(Math.round((stepDone+(total?done/total:1))/totalSteps*100), 'Generando PDF'+partLabel+'... ('+done+'/'+total+' diapositivas)');
+            });
+          }
+          stepDone++;
+          log('Generado (formato aplicado): ' + job.name + suffix + '.' + k);
+          await new Promise(r=>setTimeout(r, 300));
         }
-        stepDone++;
-        log('Generado (formato aplicado): ' + baseTitle + suffix + '.' + k);
-        await new Promise(r=>setTimeout(r, 300));
+        if(i < job.groups.length-1){
+          log('Cargando...');
+          await new Promise(r=>setTimeout(r, 2000));
+        }
       }
-      if(i < groups.length-1){
-        log('Cargando...');
-        await new Promise(r=>setTimeout(r, 2000));
-      }
+      if(ji < plan.length-1) await new Promise(r=>setTimeout(r, 1000));
     }
-    await finishZip(baseTitle);
+    await finishZip(zipName);
     setProgress(100, 'Listo.');
     setTimeout(hideProgress, 800);
   }catch(err){
@@ -4856,7 +5371,7 @@ async function generateReskin(kind){
   const zone = document.getElementById('reskinDropzone');
   const input = document.getElementById('reskinInput');
   zone.onclick = ()=>input.click();
-  input.onchange = ()=>{ if(input.files[0]) handleReskinFile(input.files[0]); };
+  input.onchange = ()=>{ const fs = Array.from(input.files); input.value = ''; addReskinFiles(fs); };
   ['dragenter','dragover'].forEach(ev=>zone.addEventListener(ev, e=>{
     e.preventDefault(); e.stopPropagation(); zone.classList.add('dragover');
   }));
@@ -4864,8 +5379,7 @@ async function generateReskin(kind){
     e.preventDefault(); e.stopPropagation(); zone.classList.remove('dragover');
   }));
   zone.addEventListener('drop', e=>{
-    const f = Array.from(e.dataTransfer.files||[]).find(f=>/\.pptx$/i.test(f.name));
-    if(f) handleReskinFile(f);
+    addReskinFiles(Array.from(e.dataTransfer.files||[]));
   });
 })();
 
@@ -4887,6 +5401,9 @@ function getEditorElements(tpl){
     let n = getPhotosPerSlide();
     if(state.appMode === 'existente'){
       const reskinSlide = getReskinSampleContentSlide();
+      if(reskinSlide && reskinSlide.free){
+        return [{id:'contentTitle', label:'Título', isText:true, cfg:LAYOUT.contentTitle}, {id:'footer', label:'Pie de página', isText:true, cfg:LAYOUT.footer}];
+      }
       if(reskinSlide) n = reskinSlide.photos.length;
     }
     const layout = getContentLayout({auto: state.mode === 'auto'}, n);
