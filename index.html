@@ -3933,17 +3933,45 @@ function freeLine(spPr, style, fctx){
   if(!color) return null;   // sin color explícito ni estilo: no hay trazo
   return {color, w: (w!=null ? w : 1), dash, head, tail};
 }
-function freeRun(text, rPr, fctx, defColor, isTitle){
-  const size = rPr && rPr.getAttribute('sz') ? +rPr.getAttribute('sz')/100 : (isTitle ? 28 : 18);
-  let color = rPr ? freeColor(fKid(rPr,'solidFill'), fctx) : null;
-  if(!color) color = defColor || '000000';
-  const lat = rPr && fKid(rPr,'latin');
-  let font = lat ? lat.getAttribute('typeface') : null;
-  if(!font || font.charAt(0)==='+') font = (font==='+mj-lt') ? fctx.majorFont : fctx.minorFont;
-  return {text, size, bold: !!(rPr && rPr.getAttribute('b')==='1'), italic: !!(rPr && rPr.getAttribute('i')==='1'), color, font};
+/* ---- valores por defecto de texto heredados de la plantilla (layout / patrón) ---- */
+function freeLvlDefaults(lvl, fctx){
+  if(!lvl) return {};
+  const d = fKid(lvl,'defRPr');
+  const o = {};
+  if(lvl.getAttribute('algn')) o.algn = lvl.getAttribute('algn');
+  if(d){
+    if(d.getAttribute('sz')) o.sz = +d.getAttribute('sz')/100;
+    if(d.getAttribute('b')!==null) o.b = d.getAttribute('b')==='1';
+    if(d.getAttribute('i')!==null) o.i = d.getAttribute('i')==='1';
+    const col = freeColor(fKid(d,'solidFill'), fctx); if(col) o.color = col;
+    const lat = fKid(d,'latin'); if(lat && lat.getAttribute('typeface')) o.font = lat.getAttribute('typeface');
+  }
+  return o;
 }
-function freeText(tx, fctx, defColor, isTitle){
+function freePhDefaults(sp, fctx){
+  const tx = fKid(sp,'txBody'); const ls = tx && fKid(tx,'lstStyle');
+  return freeLvlDefaults(ls && fKid(ls,'lvl1pPr'), fctx);
+}
+function freeMergeDef(){
+  const out = {};
+  Array.from(arguments).forEach(o=>{ if(o) Object.keys(o).forEach(k=>{ if(o[k]!==null && o[k]!==undefined) out[k]=o[k]; }); });
+  return out;
+}
+function freeRun(text, rPr, fctx, defColor, isTitle, phDef){
+  phDef = phDef || {};
+  const size = rPr && rPr.getAttribute('sz') ? +rPr.getAttribute('sz')/100 : (phDef.sz || (isTitle ? 28 : 18));
+  let color = rPr ? freeColor(fKid(rPr,'solidFill'), fctx) : null;
+  if(!color) color = phDef.color || defColor || '000000';
+  const lat = rPr && fKid(rPr,'latin');
+  let font = lat ? lat.getAttribute('typeface') : (phDef.font || null);
+  if(!font || font.charAt(0)==='+') font = (font==='+mj-lt') ? fctx.majorFont : fctx.minorFont;
+  const b = rPr && rPr.getAttribute('b')!==null ? rPr.getAttribute('b')==='1' : !!phDef.b;
+  const i = rPr && rPr.getAttribute('i')!==null ? rPr.getAttribute('i')==='1' : !!phDef.i;
+  return {text, size, bold:b, italic:i, color, font};
+}
+function freeText(tx, fctx, defColor, isTitle, phDef){
   if(!tx) return null;
+  phDef = phDef || {};
   const bp = fKid(tx,'bodyPr');
   const g = (n,d)=> (bp && bp.getAttribute(n)!==null) ? +bp.getAttribute(n) : d;
   const ins = {l:g('lIns',91440)/FREE_EMU, t:g('tIns',45720)/FREE_EMU, r:g('rIns',91440)/FREE_EMU, b:g('bIns',45720)/FREE_EMU};
@@ -3953,17 +3981,17 @@ function freeText(tx, fctx, defColor, isTitle){
   const paras = [];
   for(const p of fKids(tx,'p')){
     const pPr = fKid(p,'pPr');
-    const algn = (pPr && pPr.getAttribute('algn')) || 'l';
+    const algn = (pPr && pPr.getAttribute('algn')) || phDef.algn || 'l';
     const runs = [];
     for(const ch of p.children){
       if(ch.localName==='r' || ch.localName==='fld'){
         const t = fKid(ch,'t'); const text = t ? t.textContent : '';
         if(text==='') continue;
-        runs.push(freeRun(text, fKid(ch,'rPr'), fctx, defColor, isTitle));
+        runs.push(freeRun(text, fKid(ch,'rPr'), fctx, defColor, isTitle, phDef));
       } else if(ch.localName==='br'){ runs.push({br:true}); }
     }
     const epr = fKid(p,'endParaRPr');
-    const emptySize = epr && epr.getAttribute('sz') ? +epr.getAttribute('sz')/100 : (isTitle ? 28 : 18);
+    const emptySize = epr && epr.getAttribute('sz') ? +epr.getAttribute('sz')/100 : (phDef.sz || (isTitle ? 28 : 18));
     paras.push({align: algn==='ctr' ? 'ctr' : (algn==='r' ? 'r' : 'l'), runs, emptySize});
   }
   return {paras, anchor: (bp && bp.getAttribute('anchor')) || 't', ins, fontScale};
@@ -3977,41 +4005,96 @@ function freeLineEnds(b){
   return [rot(p1), rot(p2)];
 }
 const FREE_LINE_PRST = /^(line|straightConnector1|bentConnector\d|curvedConnector\d)$/;
+const FREE_GEOMS = ['rect','roundRect','ellipse','triangle','diamond','rightArrow','leftArrow','upArrow','downArrow','leftRightArrow','upDownArrow','rightBrace','leftBrace','rightBracket','leftBracket','bracePair','bracketPair'];
+/* geometría personalizada (a:custGeom): trazados con moveTo / lnTo / cubicBezTo / quadBezTo */
+function freeParseCust(cg){
+  const pl = fKid(cg,'pathLst'); if(!pl) return null;
+  const paths = [];
+  fKids(pl,'path').forEach(pa=>{
+    const cmds = [];
+    const pt = el=>{ const p = fKid(el,'pt'); return p ? [+p.getAttribute('x'), +p.getAttribute('y')] : null; };
+    for(const c of pa.children){
+      const n = c.localName;
+      if(n==='moveTo'){ const p=pt(c); if(p) cmds.push(['M',p[0],p[1]]); }
+      else if(n==='lnTo'){ const p=pt(c); if(p) cmds.push(['L',p[0],p[1]]); }
+      else if(n==='cubicBezTo'){ const ps = fKids(c,'pt').map(q=>[+q.getAttribute('x'), +q.getAttribute('y')]); if(ps.length===3) cmds.push(['C',...ps[0],...ps[1],...ps[2]]); }
+      else if(n==='quadBezTo'){ const ps = fKids(c,'pt').map(q=>[+q.getAttribute('x'), +q.getAttribute('y')]); if(ps.length===2) cmds.push(['Q',...ps[0],...ps[1]]); }
+      else if(n==='close'){ cmds.push(['Z']); }
+    }
+    if(cmds.length) paths.push({w:+pa.getAttribute('w')||0, h:+pa.getAttribute('h')||0, fill:pa.getAttribute('fill')!=='none', stroke:pa.getAttribute('stroke')!=='0', cmds});
+  });
+  return paths.length ? paths : null;
+}
 function freeParseSp(sp, m, fctx, out, layoutPh){
   const spPr = fKid(sp,'spPr');
   const nv = fKid(sp,'nvSpPr') || fKid(sp,'nvCxnSpPr');
   const ph = nv ? fKid(fKid(nv,'nvPr'),'ph') : null;
   const style = fKid(sp,'style');
   let box = spPr && fKid(spPr,'xfrm') ? freeReadXfrm(fKid(spPr,'xfrm')) : null;
-  if(!box && ph && layoutPh) box = layoutPh(ph);
+  let phDef = null;
+  if(ph && layoutPh){
+    const li = layoutPh(ph);
+    if(li){ phDef = li.def; if(!box) box = li.box; }
+  }
   if(!box) return;
   const b = freeMapBox(box, m);
   const pg = spPr ? fKid(spPr,'prstGeom') : null;
-  const prst = pg ? (pg.getAttribute('prst')||'rect') : (spPr && fKid(spPr,'custGeom') ? 'custom' : 'rect');
+  const cg = spPr ? fKid(spPr,'custGeom') : null;
+  const prst = pg ? (pg.getAttribute('prst')||'rect') : (cg ? 'custom' : 'rect');
   const isTitle = !!(ph && /title/i.test(ph.getAttribute('type')||''));
   const fontRef = style ? fKid(style,'fontRef') : null;
   const defColor = fontRef ? freeColor(fontRef, fctx) : null;
-  const text = freeText(fKid(sp,'txBody'), fctx, defColor, isTitle);
+  const text = freeText(fKid(sp,'txBody'), fctx, defColor, isTitle, phDef);
   const ln = freeLine(spPr, style, fctx);
   if(sp.localName==='cxnSp' || FREE_LINE_PRST.test(prst)){
     const [p1,p2] = freeLineEnds(b);
     if(ln) out.push({kind:'line', x1:p1.x, y1:p1.y, x2:p2.x, y2:p2.y, color:ln.color, w:ln.w, dash:ln.dash, head:ln.head, tail:ln.tail});
     return;
   }
-  let fill = prst==='custom' ? null : freeFill(spPr, style, fctx);
+  let fill = freeFill(spPr, style, fctx);
   const hasText = text && text.paras.some(p=>p.runs.some(r=>r.br || (r.text && r.text.trim())));
-  const lineFinal = prst==='custom' ? null : ln;
+  const cust = prst==='custom' ? freeParseCust(cg) : null;
   // Bloque de texto sin borde: se pasa solo el texto (sin el relleno de color del archivo original)
-  if(hasText && !lineFinal) fill = null;
-  if(!fill && !lineFinal && !hasText) return;
-  out.push({kind:'shape', geom: (prst==='roundRect'||prst==='ellipse'||prst==='triangle') ? prst : 'rect',
+  if(hasText && !ln) fill = null;
+  if(!fill && !ln && !hasText) return;
+  out.push({kind:'shape', geom: FREE_GEOMS.indexOf(prst)>=0 ? prst : (cust ? 'custom' : 'rect'), cust,
             x:b.x, y:b.y, w:b.w, h:b.h, rot:b.rot, flipH:b.flipH, flipV:b.flipV,
-            fill, line: lineFinal, text: hasText ? text : null, themeText: !!(hasText && !fill)});
+            fill, line: ln, text: hasText ? text : null, themeText: !!(hasText && !fill)});
+}
+function freeParseTable(tbl, b, m, fctx, out){
+  const cols = fKids(fKid(tbl,'tblGrid'),'gridCol').map(c=>(+c.getAttribute('w'))*m.sx/FREE_EMU);
+  let y = b.y;
+  fKids(tbl,'tr').forEach(tr=>{
+    const h = (+tr.getAttribute('h'))*m.sy/FREE_EMU;
+    let x = b.x, ci = 0;
+    fKids(tr,'tc').forEach(tc=>{
+      const span = +tc.getAttribute('gridSpan') || 1;
+      if(tc.getAttribute('hMerge')==='1' || tc.getAttribute('vMerge')==='1'){ x += cols[ci]||0; ci++; return; }
+      let w = 0; for(let k=0;k<span;k++) w += cols[ci+k] || 0;
+      const tcPr = fKid(tc,'tcPr');
+      const fill = tcPr ? freeFill(tcPr, null, fctx) : null;
+      let border = null;
+      ['lnL','lnR','lnT','lnB'].forEach(n=>{
+        const l = tcPr && fKid(tcPr,n);
+        if(l && !border){ const col = freeColor(fKid(l,'solidFill'), fctx); if(col) border = {color:col, w:(+l.getAttribute('w')||9525)/12700, dash:null, head:'none', tail:'none'}; }
+      });
+      const text = freeText(fKid(tc,'txBody'), fctx, null, false, null);
+      const hasText = text && text.paras.some(p=>p.runs.some(r=>r.text && r.text.trim()));
+      out.push({kind:'shape', geom:'rect', cust:null, x, y, w, h, rot:0, flipH:false, flipV:false, fill,
+                line: border || {color:'BFBFBF', w:0.5, dash:null, head:'none', tail:'none'}, text: hasText ? text : null, themeText: !!(hasText && !fill)});
+      x += w; ci += span;
+    });
+    y += h;
+  });
 }
 function freeParseShapes(container, m, fctx, out, layoutPh){
   for(const ch of container.children){
     const n = ch.localName;
     if(n==='sp' || n==='cxnSp'){ freeParseSp(ch, m, fctx, out, layoutPh); }
+    else if(n==='AlternateContent'){
+      const choice = fKid(ch,'Choice') || fKid(ch,'Fallback');
+      if(choice) freeParseShapes(choice, m, fctx, out, layoutPh);
+    }
     else if(n==='pic'){
       const spPr = fKid(ch,'spPr');
       const xf = spPr && fKid(spPr,'xfrm'); const box = xf ? freeReadXfrm(xf) : null;
@@ -4022,6 +4105,16 @@ function freeParseShapes(container, m, fctx, out, layoutPh){
       const cv = a=> sr && sr.getAttribute(a) ? +sr.getAttribute(a)/100000 : 0;
       const b = freeMapBox(box, m);
       out.push({kind:'pic', embed, x:b.x, y:b.y, w:b.w, h:b.h, crop:{l:cv('l'), t:cv('t'), r:cv('r'), b:cv('b')}});
+    }
+    else if(n==='graphicFrame'){
+      const xf = fKid(ch,'xfrm'); const box = xf ? freeReadXfrm(xf) : null;
+      const tbl = ch.getElementsByTagNameNS('*','tbl')[0];
+      if(tbl && box){ freeParseTable(tbl, freeMapBox(box, m), m, fctx, out); }
+      else if(out.warn){
+        const gd = ch.getElementsByTagNameNS('*','graphicData')[0];
+        const uri = gd ? (gd.getAttribute('uri')||'') : '';
+        out.warn.push(/chart/i.test(uri) ? 'gráfico' : (/diagram/i.test(uri) ? 'SmartArt' : 'objeto incrustado'));
+      }
     }
     else if(n==='grpSp'){
       const xf = fKid(fKid(ch,'grpSpPr'),'xfrm');
@@ -4037,26 +4130,47 @@ function freeParseShapes(container, m, fctx, out, layoutPh){
     }
   }
 }
-async function freeLayoutPhLookup(zip, slidePath){
+/* posición y estilo de los marcadores de posición (título, cuerpo...) heredados del layout y del patrón */
+async function freeLayoutPhLookup(zip, slidePath, fctx){
   try{
-    const rp = slidePath.replace(/slides\/(slide\d+\.xml)$/, 'slides/_rels/$1.rels');
-    const rf = zip.file(rp); if(!rf) return null;
-    const rdoc = new DOMParser().parseFromString(await rf.async('text'), 'application/xml');
-    const rel = Array.from(rdoc.getElementsByTagNameNS('*','Relationship')).find(r=>/slideLayout$/.test(r.getAttribute('Type')||''));
-    if(!rel) return null;
-    const lp = normalizeZipPath('ppt/slides/' + rel.getAttribute('Target'));
-    const lf = zip.file(lp); if(!lf) return null;
-    const ldoc = new DOMParser().parseFromString(await lf.async('text'), 'application/xml');
-    const byIdx = {}, byType = {};
-    Array.from(ldoc.getElementsByTagNameNS('*','sp')).forEach(sp=>{
-      const nv = fKid(sp,'nvSpPr'); const ph = nv ? fKid(fKid(nv,'nvPr'),'ph') : null;
-      const spPr = fKid(sp,'spPr'); const xf = spPr && fKid(spPr,'xfrm');
-      if(!ph || !xf) return;
-      const bx = freeReadXfrm(xf); if(!bx) return;
-      if(ph.getAttribute('idx')) byIdx[ph.getAttribute('idx')] = bx;
-      if(ph.getAttribute('type')) byType[ph.getAttribute('type')] = bx;
-    });
-    return ph => (ph.getAttribute('idx') && byIdx[ph.getAttribute('idx')]) || byType[ph.getAttribute('type')||'body'] || null;
+    const parseDoc = async p=>{ const f = zip.file(p); return f ? new DOMParser().parseFromString(await f.async('text'), 'application/xml') : null; };
+    const relsOf = async path=>{ const d = await parseDoc(path.replace(/([^\/]+)$/, '_rels/$1.rels')); return d ? Array.from(d.getElementsByTagNameNS('*','Relationship')) : []; };
+    const dir = p=>p.replace(/[^\/]+$/, '');
+    const layRel = (await relsOf(slidePath)).find(r=>/slideLayout$/.test(r.getAttribute('Type')||''));
+    if(!layRel) return null;
+    const layPath = normalizeZipPath(dir(slidePath) + layRel.getAttribute('Target'));
+    const layDoc = await parseDoc(layPath);
+    const masRel = (await relsOf(layPath)).find(r=>/slideMaster$/.test(r.getAttribute('Type')||''));
+    const masPath = masRel ? normalizeZipPath(dir(layPath) + masRel.getAttribute('Target')) : null;
+    const masDoc = masPath ? await parseDoc(masPath) : null;
+    const collect = doc=>{
+      const byIdx = {}, byType = {};
+      if(!doc) return {byIdx, byType};
+      Array.from(doc.getElementsByTagNameNS('*','sp')).forEach(sp=>{
+        const nv = fKid(sp,'nvSpPr'); const ph = nv ? fKid(fKid(nv,'nvPr'),'ph') : null;
+        if(!ph) return;
+        const spPr = fKid(sp,'spPr'); const xf = spPr && fKid(spPr,'xfrm');
+        const info = {box: xf ? freeReadXfrm(xf) : null, def: freePhDefaults(sp, fctx)};
+        if(ph.getAttribute('idx')) byIdx[ph.getAttribute('idx')] = info;
+        byType[ph.getAttribute('type') || 'body'] = info;
+      });
+      return {byIdx, byType};
+    };
+    const L = collect(layDoc), M = collect(masDoc);
+    const txs = {};
+    if(masDoc){
+      const ts = masDoc.getElementsByTagNameNS('*','txStyles')[0];
+      if(ts) ['titleStyle','bodyStyle','otherStyle'].forEach(n=>{ const st = fKid(ts,n); txs[n] = freeLvlDefaults(st && fKid(st,'lvl1pPr'), fctx); });
+    }
+    const norm = t=> t==='ctrTitle' ? 'title' : (t==='subTitle' ? 'body' : t);
+    return ph=>{
+      const idx = ph.getAttribute('idx'), type = ph.getAttribute('type') || 'body', nt = norm(type);
+      const lay = (idx && L.byIdx[idx]) || L.byType[type] || L.byType[nt] || null;
+      const mas = M.byType[nt] || (idx && M.byIdx[idx]) || null;
+      const box = (lay && lay.box) || (mas && mas.box) || null;
+      const base = /title/i.test(type) ? txs.titleStyle : ((type==='body' || type==='subTitle' || idx) ? txs.bodyStyle : txs.otherStyle);
+      return {box, def: freeMergeDef(base, mas && mas.def, lay && lay.def)};
+    };
   }catch(e){ return null; }
 }
 /* recorta (srcRect) y comprime una foto del PPT */
@@ -4177,25 +4291,70 @@ function freeDrawTextBlock(ctx, tx, x, y, w, h, IN, colorOverride){
     cy += l.h;
   });
 }
+/* trazado de la geometría; devuelve true si es una figura cerrada (se puede rellenar) */
 function freePath(ctx, geom, x, y, w, h){
   ctx.beginPath();
-  if(geom==='ellipse') ctx.ellipse(x+w/2, y+h/2, Math.abs(w/2), Math.abs(h/2), 0, 0, Math.PI*2);
-  else if(geom==='roundRect'){
-    const r = Math.min(w,h)*0.16667;
-    ctx.moveTo(x+r,y); ctx.lineTo(x+w-r,y); ctx.arcTo(x+w,y,x+w,y+r,r); ctx.lineTo(x+w,y+h-r); ctx.arcTo(x+w,y+h,x+w-r,y+h,r);
-    ctx.lineTo(x+r,y+h); ctx.arcTo(x,y+h,x,y+h-r,r); ctx.lineTo(x,y+r); ctx.arcTo(x,y,x+r,y,r); ctx.closePath();
+  const poly = pts=>{ pts.forEach((p,i)=> i ? ctx.lineTo(x+p[0]*w, y+p[1]*h) : ctx.moveTo(x+p[0]*w, y+p[1]*h)); ctx.closePath(); return true; };
+  switch(geom){
+    case 'ellipse': ctx.ellipse(x+w/2, y+h/2, Math.abs(w/2), Math.abs(h/2), 0, 0, Math.PI*2); return true;
+    case 'roundRect': {
+      const r = Math.min(w,h)*0.16667;
+      ctx.moveTo(x+r,y); ctx.lineTo(x+w-r,y); ctx.arcTo(x+w,y,x+w,y+r,r); ctx.lineTo(x+w,y+h-r); ctx.arcTo(x+w,y+h,x+w-r,y+h,r);
+      ctx.lineTo(x+r,y+h); ctx.arcTo(x,y+h,x,y+h-r,r); ctx.lineTo(x,y+r); ctx.arcTo(x,y,x+r,y,r); ctx.closePath(); return true;
+    }
+    case 'triangle': return poly([[0.5,0],[1,1],[0,1]]);
+    case 'diamond': return poly([[0.5,0],[1,0.5],[0.5,1],[0,0.5]]);
+    case 'rightArrow': { const hl = Math.min(1, 0.5*h/w); return poly([[0,0.25],[1-hl,0.25],[1-hl,0],[1,0.5],[1-hl,1],[1-hl,0.75],[0,0.75]]); }
+    case 'leftArrow': { const hl = Math.min(1, 0.5*h/w); return poly([[1,0.25],[hl,0.25],[hl,0],[0,0.5],[hl,1],[hl,0.75],[1,0.75]]); }
+    case 'upArrow': { const hl = Math.min(1, 0.5*w/h); return poly([[0.25,1],[0.25,hl],[0,hl],[0.5,0],[1,hl],[0.75,hl],[0.75,1]]); }
+    case 'downArrow': { const hl = Math.min(1, 0.5*w/h); return poly([[0.25,0],[0.25,1-hl],[0,1-hl],[0.5,1],[1,1-hl],[0.75,1-hl],[0.75,0]]); }
+    case 'leftRightArrow': { const hl = Math.min(0.5, 0.5*h/w); return poly([[0,0.5],[hl,0],[hl,0.25],[1-hl,0.25],[1-hl,0],[1,0.5],[1-hl,1],[1-hl,0.75],[hl,0.75],[hl,1]]); }
+    case 'upDownArrow': { const hl = Math.min(0.5, 0.5*w/h); return poly([[0.5,0],[1,hl],[0.75,hl],[0.75,1-hl],[1,1-hl],[0.5,1],[0,1-hl],[0.25,1-hl],[0.25,hl],[0,hl]]); }
+    case 'rightBrace':
+      ctx.moveTo(x,y); ctx.bezierCurveTo(x+w*0.5,y, x+w*0.5,y+h*0.12, x+w*0.5,y+h*0.25); ctx.lineTo(x+w*0.5,y+h*0.4);
+      ctx.bezierCurveTo(x+w*0.5,y+h*0.46, x+w*0.75,y+h*0.5, x+w,y+h*0.5); ctx.bezierCurveTo(x+w*0.75,y+h*0.5, x+w*0.5,y+h*0.54, x+w*0.5,y+h*0.6);
+      ctx.lineTo(x+w*0.5,y+h*0.75); ctx.bezierCurveTo(x+w*0.5,y+h*0.88, x+w*0.5,y+h, x,y+h); return false;
+    case 'leftBrace':
+      ctx.moveTo(x+w,y); ctx.bezierCurveTo(x+w*0.5,y, x+w*0.5,y+h*0.12, x+w*0.5,y+h*0.25); ctx.lineTo(x+w*0.5,y+h*0.4);
+      ctx.bezierCurveTo(x+w*0.5,y+h*0.46, x+w*0.25,y+h*0.5, x,y+h*0.5); ctx.bezierCurveTo(x+w*0.25,y+h*0.5, x+w*0.5,y+h*0.54, x+w*0.5,y+h*0.6);
+      ctx.lineTo(x+w*0.5,y+h*0.75); ctx.bezierCurveTo(x+w*0.5,y+h*0.88, x+w*0.5,y+h, x+w,y+h); return false;
+    case 'rightBracket':
+      ctx.moveTo(x,y); ctx.lineTo(x+w*0.7,y); ctx.quadraticCurveTo(x+w,y,x+w,y+h*0.15); ctx.lineTo(x+w,y+h*0.85); ctx.quadraticCurveTo(x+w,y+h,x+w*0.7,y+h); ctx.lineTo(x,y+h); return false;
+    case 'leftBracket':
+      ctx.moveTo(x+w,y); ctx.lineTo(x+w*0.3,y); ctx.quadraticCurveTo(x,y,x,y+h*0.15); ctx.lineTo(x,y+h*0.85); ctx.quadraticCurveTo(x,y+h,x+w*0.3,y+h); ctx.lineTo(x+w,y+h); return false;
+    default: ctx.rect(x,y,w,h); return true;
   }
-  else if(geom==='triangle'){ ctx.moveTo(x+w/2,y); ctx.lineTo(x+w,y+h); ctx.lineTo(x,y+h); ctx.closePath(); }
-  else ctx.rect(x,y,w,h);
 }
 function freeStrokeStyle(ctx, ln, IN){
   const lw = Math.max(0.8, ln.w*IN/72);
-  ctx.strokeStyle = '#'+ln.color; ctx.lineWidth = lw;
+  ctx.strokeStyle = '#'+ln.color; ctx.lineWidth = lw; ctx.lineJoin = 'round'; ctx.lineCap = 'butt';
   const d = ln.dash;
   if(d==='dash'||d==='lgDash'||d==='sysDash') ctx.setLineDash([lw*4, lw*3]);
   else if(d==='dot'||d==='sysDot') ctx.setLineDash([lw, lw*2]);
   else ctx.setLineDash([]);
   return lw;
+}
+/* relleno + borde de la geometría (sin texto), en el rectángulo x,y,w,h */
+function freeDrawGeometry(ctx, el, x, y, w, h, IN){
+  if(el.geom==='custom' && el.cust){
+    el.cust.forEach(pa=>{
+      const sx = pa.w ? w/pa.w : 1, sy = pa.h ? h/pa.h : 1;
+      ctx.beginPath();
+      pa.cmds.forEach(c=>{
+        if(c[0]==='M') ctx.moveTo(x+c[1]*sx, y+c[2]*sy);
+        else if(c[0]==='L') ctx.lineTo(x+c[1]*sx, y+c[2]*sy);
+        else if(c[0]==='C') ctx.bezierCurveTo(x+c[1]*sx,y+c[2]*sy, x+c[3]*sx,y+c[4]*sy, x+c[5]*sx,y+c[6]*sy);
+        else if(c[0]==='Q') ctx.quadraticCurveTo(x+c[1]*sx,y+c[2]*sy, x+c[3]*sx,y+c[4]*sy);
+        else if(c[0]==='Z') ctx.closePath();
+      });
+      if(el.fill && pa.fill){ ctx.fillStyle = '#'+el.fill; ctx.fill(); }
+      if(el.line && pa.stroke){ freeStrokeStyle(ctx, el.line, IN); ctx.stroke(); }
+    });
+    return;
+  }
+  const closed = freePath(ctx, el.geom, x, y, w, h);
+  if(el.fill && closed){ ctx.fillStyle = '#'+el.fill; ctx.fill(); }
+  if(el.line){ freeStrokeStyle(ctx, el.line, IN); ctx.stroke(); }
 }
 function freeArrow(ctx, x, y, ang, lw, color){
   const L = Math.max(8, lw*3.6), W = L*0.62;
@@ -4241,11 +4400,7 @@ async function drawFreeCanvas(ctx, slide, theme, IN){
       ctx.save();
       if(el.flipH) ctx.scale(-1,1);
       if(el.flipV) ctx.scale(1,-1);
-      if(el.fill || el.line){
-        freePath(ctx, el.geom, -w/2, -h/2, w, h);
-        if(el.fill){ ctx.fillStyle = '#'+el.fill; ctx.fill(); }
-        if(el.line){ freeStrokeStyle(ctx, el.line, IN); ctx.stroke(); }
-      }
+      if(el.fill || el.line) freeDrawGeometry(ctx, el, -w/2, -h/2, w, h, IN);
       ctx.restore();
       if(el.text) freeDrawTextBlock(ctx, el.text, -w/2, -h/2, w, h, IN, el.themeText ? (theme.storeTitleColor || '011D4C') : null);
       ctx.restore();
@@ -4256,6 +4411,21 @@ async function drawFreeCanvas(ctx, slide, theme, IN){
 
 /* ---------- PPTX ---------- */
 function freeAlign(a){ return a==='ctr' ? 'center' : (a==='r' ? 'right' : 'left'); }
+/* figuras que PowerPoint (pptxgenjs) no dibuja de forma nativa aquí: se pasan como imagen PNG transparente */
+function freeRasterShape(el){
+  if(el._png) return el._png;
+  const dpi = 160;
+  const pad = (el.line ? el.line.w/72 : 0) + 0.06;
+  const wpx = Math.min(3000, Math.max(4, Math.ceil((el.w + 2*pad)*dpi))), hpx = Math.min(3000, Math.max(4, Math.ceil((el.h + 2*pad)*dpi)));
+  const c = document.createElement('canvas'); c.width = wpx; c.height = hpx;
+  const x = c.getContext('2d');
+  x.translate(wpx/2, hpx/2);
+  if(el.flipH) x.scale(-1,1);
+  if(el.flipV) x.scale(1,-1);
+  freeDrawGeometry(x, el, -el.w*dpi/2, -el.h*dpi/2, el.w*dpi, el.h*dpi, dpi);
+  el._pad = pad;
+  return (el._png = c.toDataURL('image/png'));
+}
 async function addFreePptx(s, pptx, slide, theme){
   const pl = await computeFreePlacement(slide, theme);
   const X = v=>v*pl.sc+pl.tx, Y = v=>v*pl.sc+pl.ty, L = v=>v*pl.sc;
@@ -4280,6 +4450,7 @@ async function addFreePptx(s, pptx, slide, theme){
       s.addShape(pptx.ShapeType.line, opt);
     }
     else if(el.kind==='shape'){
+      const native = ['rect','roundRect','ellipse','triangle'].indexOf(el.geom) >= 0;
       const shapeType = el.geom==='roundRect' ? pptx.ShapeType.roundRect : (el.geom==='ellipse' ? pptx.ShapeType.ellipse : (el.geom==='triangle' ? pptx.ShapeType.triangle : pptx.ShapeType.rect));
       const base = {x:X(el.x), y:Y(el.y), w:L(el.w), h:L(el.h)};
       if(el.rot) base.rotate = el.rot;
@@ -4287,6 +4458,12 @@ async function addFreePptx(s, pptx, slide, theme){
       if(el.flipV) base.flipV = true;
       const fillOpt = el.fill ? {color:el.fill} : {color:'FFFFFF', transparency:100};
       const lineOpt = el.line ? {color:el.line.color, width:Math.max(0.5, el.line.w*pl.sc), dashType:(/dash/i.test(el.line.dash||'') ? 'dash' : 'solid')} : {type:'none'};
+      if(!native && (el.fill || el.line)){
+        const png = freeRasterShape(el), pad = el._pad;
+        const img = {data:png, x:X(el.x-pad), y:Y(el.y-pad), w:L(el.w+2*pad), h:L(el.h+2*pad)};
+        if(el.rot) img.rotate = el.rot;
+        s.addImage(img);
+      }
       if(el.text){
         const t = el.text, fsx = (t.fontScale||1)*pl.sc;
         const tcolor = el.themeText ? (theme.storeTitleColor || '011D4C') : null;
@@ -4300,12 +4477,11 @@ async function addFreePptx(s, pptx, slide, theme){
               breakLine: (ri===p.runs.length-1 && !last)}});
           });
         });
-        const o = Object.assign({}, base, {shape:shapeType, valign:(t.anchor==='ctr'?'middle':(t.anchor==='b'?'bottom':'top')),
+        const o = Object.assign({}, base, {valign:(t.anchor==='ctr'?'middle':(t.anchor==='b'?'bottom':'top')),
           margin:[t.ins.l*72*pl.sc, t.ins.r*72*pl.sc, t.ins.b*72*pl.sc, t.ins.t*72*pl.sc]});
-        if(el.fill) o.fill = fillOpt;
-        o.line = lineOpt;
+        if(native){ o.shape = shapeType; if(el.fill) o.fill = fillOpt; o.line = lineOpt; }
         s.addText(runs, o);
-      } else {
+      } else if(native){
         s.addShape(shapeType, Object.assign({}, base, {fill:fillOpt, line:lineOpt}));
       }
     }
@@ -5096,15 +5272,15 @@ async function extractContentSlidesFromPptx(file, onProgress){
       [...relsXml.matchAll(/<Relationship[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"/g)].forEach(m=>{ mediaMap[m[1]] = m[2]; });
     }
     // Todas las formas (fotos, figuras, líneas, textos) con su posición original
-    const raw = [];
+    const raw = []; raw.warn = [];
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
     const tree = doc.getElementsByTagNameNS('*','spTree')[0];
     if(tree){
-      const layoutPh = await freeLayoutPhLookup(zip, slidePath);
+      const layoutPh = await freeLayoutPhLookup(zip, slidePath, fctx);
       freeParseShapes(tree, {sx:1, sy:1, ox:0, oy:0}, fctx, raw, layoutPh);
     }
     // Fotos de contenido (se descartan fondos de pantalla completa y logos pequeños)
-    const photos = [];
+    const photos = [], smallPics = [];
     for(const e of raw.filter(r=>r.kind==='pic')){
       if((e.w*e.h)/SLIDE_AREA > 0.85) continue;
       const target = mediaMap[e.embed];
@@ -5113,15 +5289,18 @@ async function extractContentSlidesFromPptx(file, onProgress){
       const mf = zip.file(mediaPath);
       if(!mf) continue;
       const ext = (mediaPath.split('.').pop() || 'jpg').toLowerCase();
-      const mime = ext==='png' ? 'image/png' : ext==='gif' ? 'image/gif' : 'image/jpeg';
+      if(ext==='emf' || ext==='wmf'){ raw.warn.push('imagen vectorial ('+ext.toUpperCase()+')'); continue; }
+      const mime = ext==='png' ? 'image/png' : ext==='gif' ? 'image/gif' : (ext==='svg' ? 'image/svg+xml' : 'image/jpeg');
       const rawDataURL = 'data:'+mime+';base64,'+(await mf.async('base64'));
-      const dims = await getImageDims(rawDataURL);
-      if(dims.w < 250 || dims.h < 250) continue;
+      let dims;
+      try{ dims = await getImageDims(rawDataURL); }catch(err){ dims = {w:0,h:0}; }
+      if(!dims || !dims.w || !dims.h){ raw.warn.push('imagen no compatible (.'+ext+')'); continue; }
+      const isPhoto = dims.w >= 250 && dims.h >= 250;
       try{
         const hasCrop = e.crop.l || e.crop.t || e.crop.r || e.crop.b;
         const dataURL = hasCrop ? await freeCropCompress(rawDataURL, e.crop, 1400, 0.8) : await compressDataURL(rawDataURL, 1400, 0.8);
-        photos.push({kind:'img', dataURL, x:e.x, y:e.y, w:e.w, h:e.h});
-      }catch(err){ /* foto ilegible: se omite */ }
+        (isPhoto ? photos : smallPics).push({kind:'img', dataURL, x:e.x, y:e.y, w:e.w, h:e.h});
+      }catch(err){ /* imagen ilegible: se omite */ }
     }
     const textShapes = raw.filter(r=>r.kind==='shape' && r.text).map(r=>({
       ref:r,
@@ -5155,7 +5334,7 @@ async function extractContentSlidesFromPptx(file, onProgress){
       // parte superior); cualquier otro texto es un bloque que se queda en su posición original.
       const minTop = Math.min(...photos.map(p=>p.y));
       const rest = textShapes.filter(t=>!used.has(t));
-      const titleCand = rest.filter(t=> (t.ref.y + t.ref.h) <= minTop + 0.05 && t.ref.y < 1.3).sort((a,b)=>a.ref.y-b.ref.y)[0] || null;
+      const titleCand = rest.filter(t=> (t.ref.y + t.ref.h/2) < minTop && t.ref.y < 1.3).sort((a,b)=>a.ref.y-b.ref.y)[0] || null;
       const elements = photos.slice();
       rest.forEach(t=>{ if(t !== titleCand) elements.push(t.ref); });
       labels.forEach((lb, idx)=>{
@@ -5178,10 +5357,17 @@ async function extractContentSlidesFromPptx(file, onProgress){
       log('Portada del archivo original descartada' + (t ? ': "'+t+'"' : '') + '.');
     } else {
       // Diapositiva sin fotos (medidas, listas, notas...): todo se pasa tal cual, en su posición
-      const elements = raw.filter(r=>r.kind!=='pic');
+      const elements = raw.filter(r=>r.kind!=='pic').concat(smallPics.filter(p=>p.w>=0.15 && p.h>=0.15));
       if(elements.length){
         results.push({type:'content', free:true, freeShapes:true, reskin:true, srcW, srcH, title:'', footer:'', showDate:false, photos:[], elements});
+        const cnt = k=>elements.filter(e=>e.kind===k).length;
+        log('Diapositiva ' + (si+1) + ' (sin fotos): ' + cnt('shape') + ' formas/textos · ' + cnt('line') + ' líneas · ' + cnt('img') + ' imágenes.');
       }
+    }
+    if(raw.warn.length){
+      const uniq = Array.from(new Set(raw.warn)).join(', ');
+      log('Diapositiva ' + (si+1) + ': no se pudo pasar → ' + uniq + '.');
+      results.warnings = (results.warnings||[]).concat(['Diap. ' + (si+1) + ': ' + uniq]);
     }
     if(onProgress) onProgress(si+1, slidePaths.length);
   }
@@ -5211,7 +5397,21 @@ function renderReskinFileList(){
     if(f.status==='reading') meta.textContent = f.msg || 'Leyendo...';
     else if(f.status==='error'){ meta.textContent = 'Error: ' + f.msg; meta.classList.add('err'); }
     else if(!f.model.length){ meta.textContent = 'Sin contenido utilizable'; meta.classList.add('err'); }
-    else meta.textContent = f.model.length + ' diapositivas de contenido · ' + countReskinImages(f.model) + ' fotos';
+    else{
+      meta.textContent = f.model.length + ' diapositivas de contenido · ' + countReskinImages(f.model) + ' fotos';
+      if(f.model.warnings && f.model.warnings.length){
+        const w = document.createElement('div');
+        w.className = 'rsk-meta err';
+        w.textContent = '⚠ No se pudo pasar: ' + f.model.warnings.join(' · ');
+        info.appendChild(nm); info.appendChild(meta); info.appendChild(w);
+        row.appendChild(info);
+        const xb = document.createElement('button');
+        xb.type = 'button'; xb.className = 'rsk-x'; xb.title = 'Quitar este archivo'; xb.innerHTML = UPM_X;
+        xb.onclick = ()=> removeReskinFile(f.id);
+        row.appendChild(xb); box.appendChild(row);
+        return;
+      }
+    }
     info.appendChild(nm); info.appendChild(meta);
     const x = document.createElement('button');
     x.type = 'button'; x.className = 'rsk-x'; x.title = 'Quitar este archivo'; x.innerHTML = UPM_X;
