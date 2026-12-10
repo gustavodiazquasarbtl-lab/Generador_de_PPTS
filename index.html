@@ -1797,6 +1797,26 @@ function parseTiendaFromFilename(filename){
   if(!store) return null;
   return store.replace(/_/g,' ').trim().toUpperCase();
 }
+/* Nombres libres como "Pvea Placita.jpg" o "Pvea San Borja 2.jpg": la tienda es el texto del nombre,
+   sin números, fechas ni palabras de cámara. Si aparece una cadena (Pvea, Makro, Vivanda...) se toma
+   desde ahí hasta el primer número. */
+const TIENDA_STOP = new Set(['IMG','IMAGE','IMAGEN','FOTO','FOTOS','PHOTO','PHOTOS','DSC','DSCN','PXL','WA','WHATSAPP','SCREENSHOT','CAPTURA','VID','MVIMG','COPIA','COPY','JPG','JPEG','PNG','TIMEMARK']);
+function parseTiendaFallback(filename){
+  const base = filename.replace(/\.[^.]+$/, '');
+  const tokens = base.replace(/[_\-.,()]+/g,' ').split(/\s+/).filter(Boolean);
+  const isNoise = t => /^\d/.test(t) || /^[A-Za-z]{1,2}\d+$/.test(t) || /^[A-Za-z]$/.test(t) || TIENDA_STOP.has(t.toUpperCase());
+  const CHAINS = ['PVEA','PV','PLAZAVEA','MAKRO','VIVANDA'];
+  let start = tokens.findIndex(t=>CHAINS.indexOf(t.toUpperCase())>=0);
+  if(start < 0) start = tokens.findIndex((t,k)=> t.toUpperCase()==='PLAZA' && tokens[k+1] && tokens[k+1].toUpperCase()==='VEA');
+  let words = [];
+  if(start >= 0){
+    for(let k=start;k<tokens.length;k++){ if(isNoise(tokens[k])) break; words.push(tokens[k]); }
+  } else {
+    words = tokens.filter(t=>!isNoise(t));
+  }
+  const name = words.join(' ').toUpperCase().trim();
+  return /[A-ZÁÉÍÓÚÑ]{3,}/.test(name) ? name : null;
+}
 function sortPhotos(list){
   return list.slice().sort((a,b)=>{
     const ta = a.date ? a.date.getTime() : Infinity;
@@ -3397,7 +3417,7 @@ function buildPhotoRecord(file){
     date: meta.date,
     seq: meta.seq,
     label: dateLabel(meta.date),
-    tienda: parseTiendaFromFilename(file.name)
+    tienda: parseTiendaFromFilename(file.name) || (state.mode === 'auto' ? parseTiendaFallback(file.name) : null)
   };
 }
 
@@ -3424,17 +3444,22 @@ function dedupeAgainst(existingList, newRecs){
    archivo) y descartamos el resto. Las fotos sin tienda detectada no se
    tocan. */
 function dedupeByTiendaKeepLatest(photos){
-  const latestByTienda = new Map();
-  const sinTienda = [];
+  // Varias fotos de la misma tienda: se conserva la de fecha más reciente. Si alguna no trae fecha
+  // en el nombre no hay forma de saber cuál es la última, así que se conservan todas.
+  const groups = new Map();
+  const kept = [];
   photos.forEach(p=>{
-    if(!p.tienda){ sinTienda.push(p); return; }
-    const prev = latestByTienda.get(p.tienda);
-    if(!prev){ latestByTienda.set(p.tienda, p); return; }
-    const tPrev = prev.date ? prev.date.getTime() : -Infinity;
-    const tNew = p.date ? p.date.getTime() : -Infinity;
-    if(tNew >= tPrev) latestByTienda.set(p.tienda, p);
+    if(!p.tienda){ kept.push(p); return; }
+    if(!groups.has(p.tienda)) groups.set(p.tienda, []);
+    groups.get(p.tienda).push(p);
   });
-  return sortPhotos(sinTienda.concat(Array.from(latestByTienda.values())));
+  groups.forEach(arr=>{
+    if(arr.length===1 || arr.some(p=>!p.date)){ arr.forEach(p=>kept.push(p)); return; }
+    let latest = arr[0];
+    arr.forEach(p=>{ if(p.date.getTime() >= latest.date.getTime()) latest = p; });
+    kept.push(latest);
+  });
+  return sortPhotos(kept);
 }
 
 let lastFlatNote = '';
