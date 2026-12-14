@@ -1260,6 +1260,12 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       <input type="text" id="autoElementName" placeholder="Ej: EXHIBIDOR CABECERA" style="width:100%; padding:9px 12px; border:1px solid #d0d5dd; border-radius:8px; font-size:14px;">
     </div>
 
+    <div id="showCaptionBlock" style="display:none;">
+      <div class="checkbox-line" style="margin-top:16px;">
+        <input type="checkbox" id="showCaption" checked>
+        <div><div class="lbl">Mostrar la subcarpeta debajo de cada foto</div></div>
+      </div>
+    </div>
     <div id="showDateBlock">
       <div class="checkbox-line" style="margin-top:16px;">
         <input type="checkbox" id="showDate" onchange="onShowDateChange()">
@@ -1611,7 +1617,7 @@ const AUTO_PHOTOS_4 = {
    que a su vez queda debajo de la franja azul del diseño. */
 function getSlideSlots(slide, layout){
   const slots = layout.slots;
-  if(slide.reskin || slots.length > 3 || slide.showDate) return slots;
+  if(slide.reskin || slots.length > 3 || slide.showDate || slide.showCaption) return slots;
   const bottom = slide.footer ? 6.75 : 7.1;
   return slots.map(sl => Object.assign({}, sl, {h: Math.max(sl.h, bottom - sl.y)}));
 }
@@ -2529,6 +2535,8 @@ function onOrgChange(sourceEl){
   document.getElementById('elementosBlock').style.display = useE ? 'block' : 'none';
   // La opción de fecha como subtítulo está disponible en todos los modos.
   onShowDateChange();
+  const capBlock = document.getElementById('showCaptionBlock');
+  if(capBlock) capBlock.style.display = (useT && !autoCb.checked) ? 'block' : 'none';
   if(useT && useE) state.mode = 'both';
   else if(useT) state.mode = 'tiendas';
   else if(useE) state.mode = 'elementos';
@@ -2579,6 +2587,12 @@ function getDateFormat(){
    de subir las fotos sí actualiza lo que se ve. Si la foto no trae fecha
    (p.ej. una leyenda propia de "Aplicar formato existente"), se usa p.label
    tal cual, sin modificarlo. */
+function getUnderText(slide, p){
+  const parts = [];
+  if(slide.showCaption && p && p.sub) parts.push(String(p.sub).toUpperCase());
+  if(slide.showDate){ const d = getDateLabelFor(p); if(d) parts.push(d); }
+  return parts.join(' · ');
+}
 function getDateLabelFor(p){
   if(p && p.date) return dateLabel(p.date, getDateFormat());
   return (p && p.label) || '';
@@ -3541,6 +3555,10 @@ function findElementoInSegments(segs){
   return null;
 }
 
+function subAfterTienda(segs){
+  for(let i=0;i<segs.length;i++){ if(matchName(segs[i], state.tiendas)) return segs[i+1] || ''; }
+  return '';
+}
 async function processGeneralFolder(files, mode){
   const imgFiles = files.filter(isImageFile);
   if(!imgFiles.length) return;
@@ -3565,7 +3583,7 @@ async function processGeneralFolder(files, mode){
       else { state.unclassified.push({rec, tienda:mT, elemento:mE, needTienda:!mT, needElemento:!mE}); }
     } else if(mode === 'tiendas'){
       const mT = findTiendaInSegments(segs);
-      if(mT){ targetTienda=mT; isMatch=true; }
+      if(mT){ targetTienda=mT; isMatch=true; rec.sub = subAfterTienda(segs); }
       else { ignoredTienda++; }
     } else if(mode === 'elementos'){
       const mE = findElementoInSegments(segs);
@@ -3708,6 +3726,30 @@ function groupPhotosByTienda(photos){
   keys.forEach(k=>out.set(k, map.get(k)));
   return out;
 }
+/* Reparto con título "Tiendas":
+   - Las fotos de una misma tienda se juntan: cada grupo completo de "fotos por diapositiva" lleva
+     como título el nombre de la tienda (sin nombre sobre cada foto).
+   - Con 1 foto por diapositiva: título = tienda.
+   - Las fotos que sobran (de tiendas distintas) se combinan en diapositivas con el nombre de su
+     tienda encima de cada foto y sin título general. */
+function planAutoStoreSlides(photos, perSlide){
+  const plan = [];
+  const leftovers = [];
+  groupPhotosByTienda(photos).forEach((arr, tienda)=>{
+    let i = 0;
+    if(tienda){
+      for(; i + perSlide <= arr.length; i += perSlide) plan.push({photos: arr.slice(i, i+perSlide), title: tienda, hideLabels: true});
+    }
+    arr.slice(i).forEach(p=>leftovers.push(p));
+  });
+  for(let i=0;i<leftovers.length;i+=perSlide){
+    const chunk = leftovers.slice(i, i+perSlide);
+    const stores = new Set(chunk.map(p=>p.tienda||''));
+    if(stores.size===1 && chunk[0].tienda) plan.push({photos:chunk, title:chunk[0].tienda, hideLabels:true});
+    else plan.push({photos:chunk, title:'', hideLabels:false});
+  }
+  return plan;
+}
 function estimateSlideCount(){
   const perSlide = getPhotosPerSlide();
   let contentSlides = 0, dividers = 0;
@@ -3716,8 +3758,7 @@ function estimateSlideCount(){
   } else if(state.mode==='auto'){
     const tm = document.querySelector('input[name=titleMode]:checked');
     if(tm && tm.value==='tiendas'){
-      const g = groupPhotosByTienda(state.photos);
-      g.forEach(arr=>{ contentSlides += Math.ceil(arr.length/perSlide); });
+      contentSlides = planAutoStoreSlides(state.photos, perSlide).length;
     } else {
       contentSlides = Math.ceil(state.photos.length/perSlide);
     }
@@ -3756,6 +3797,8 @@ function buildSlideModel(){
   const titleMode = document.querySelector('input[name=titleMode]:checked').value;
   const showDate = document.getElementById('showDate').checked;
   const addStoreDivider = document.getElementById('addStoreDivider').checked;
+  const capEl = document.getElementById('showCaption');
+  const captionOn = !!(capEl && capEl.checked && (state.mode==='tiendas' || state.mode==='both'));
   const perSlide = getPhotosPerSlide();
   const pptTitleLines = document.getElementById('pptTitle').value.split('\n').filter(l=>l.trim().length);
 
@@ -3776,6 +3819,7 @@ function buildSlideModel(){
         title: titleMode==='none' ? '' : headerText,
         footer: footerText || '',
         showDate,
+        showCaption: captionOn,
         photos: group,
         rows: getPhotosRows(),
         auto: state.mode === 'auto'
@@ -3789,8 +3833,15 @@ function buildSlideModel(){
     const tiendasElNameEl = document.getElementById('autoElementName');
     const tiendasElName = tiendasElNameEl ? tiendasElNameEl.value.trim() : '';
     state.tiendas.forEach(t=>{
-      const photos = state.buckets[bucketKey(t,null)] || [];
+      let photos = state.buckets[bucketKey(t,null)] || [];
       if(photos.length===0) return;
+      // fotos de la misma subcarpeta juntas (ej. todas las RELLENAS y luego las SIN RELLENO)
+      if(captionOn && photos.some(p=>p.sub)){
+        photos = photos.map((p,i)=>({p,i})).sort((a,b)=>{
+          const sa=(a.p.sub||'').toLowerCase(), sb=(b.p.sub||'').toLowerCase();
+          return sa<sb ? -1 : (sa>sb ? 1 : a.i-b.i);
+        }).map(o=>o.p);
+      }
       if(addStoreDivider) slides.push({type:'store', tienda:t, elementos:null});
       const headerTxt = titleMode==='tiendas' ? t : (titleMode==='elementos' ? tiendasElName : '');
       pushContentSlides(photos, headerTxt, t);
@@ -3807,7 +3858,8 @@ function buildSlideModel(){
       if(elementosConFotos.length===0) return;
       if(addStoreDivider) slides.push({type:'store', tienda:t, elementos: elementosConFotos});
       elementosConFotos.forEach(e=>{
-        const photos = state.buckets[bucketKey(t,e)] || [];
+        let photos = state.buckets[bucketKey(t,e)] || [];
+        if(captionOn) photos = photos.map(p=>Object.assign({}, p, {sub:e}));
         const headerTxt = titleMode==='elementos' ? e : (titleMode==='tiendas' ? t : '');
         pushContentSlides(photos, headerTxt, t);
       });
@@ -3822,12 +3874,8 @@ function buildSlideModel(){
     const elNameEl = document.getElementById('autoElementName');
     const elName = elNameEl ? elNameEl.value.trim() : '';
     if(titleMode==='tiendas'){
-      // Cada tienda detectada en el nombre de las fotos tiene sus propias
-      // diapositivas: el título es la tienda y solo se agrupan fotos de la
-      // misma tienda (si hay 1 foto por tienda, sale 1 foto centrada por
-      // diapositiva sin importar las "fotos por diapositiva" elegidas).
-      groupPhotosByTienda(state.photos).forEach((arr, tienda)=>{
-        pushContentSlides(arr, tienda, '', true);
+      planAutoStoreSlides(state.photos, perSlide).forEach(pl=>{
+        pushContentSlides(pl.photos, pl.title, '', pl.hideLabels);
       });
     } else {
       const headerTxt = titleMode==='elementos' ? elName : '';
@@ -4647,12 +4695,13 @@ async function drawSlide(slide, design, skippedOut){
         const dx = bx + (bw-dw)/2, dy = by + (bh-dh)/2;
         ctx.drawImage(img, dx, dy, dw, dh);
       }
-      if(slide.showDate && p.label){
+      const underTxt = getUnderText(slide, p);
+      if(underTxt){
         const dcfg = dateSlots[i];
         ctx.fillStyle = '#' + (dcfg.color || theme.dateColor);
         ctx.font = '400 ' + (dcfg.fontSize*1.25) + 'px ' + dcfg.fontFamily + ', sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(getDateLabelFor(p), (dcfg.x+dcfg.w/2)*IN, dcfg.y*IN + dcfg.fontSize*1.2);
+        ctx.fillText(underTxt, (dcfg.x+dcfg.w/2)*IN, dcfg.y*IN + dcfg.fontSize*1.2);
       }
       if(p.tienda && layout.storeLabels){
         const scfg = layout.storeLabels[i];
@@ -4880,9 +4929,16 @@ function buildContentPreviewSlide(){
   }
   else if(titleMode==='tiendas'){
     if(state.mode==='auto'){
-      const sp = sample.find(p=>p && p.tienda);
-      title = sp ? sp.tienda : 'TIENDA';
-      for(let i=0;i<sample.length;i++){ if(sample[i]) sample[i] = Object.assign({}, sample[i], {tienda:''}); }
+      const real = sample.filter(Boolean);
+      const stores = new Set(real.map(p=>p.tienda||''));
+      if(n===1 || stores.size<=1){
+        // una sola tienda en la diapositiva: título = tienda, sin nombre sobre cada foto
+        const sp = real.find(p=>p.tienda);
+        title = sp ? sp.tienda : 'TIENDA';
+        for(let i=0;i<sample.length;i++){ if(sample[i]) sample[i] = Object.assign({}, sample[i], {tienda:''}); }
+      } else {
+        title = '';   // tiendas distintas: cada foto lleva su tienda encima, sin título general
+      }
     } else title = state.tiendas[0] || 'TIENDA';
   }
   const footer = state.tiendas.length ? state.tiendas[0] : '';
@@ -4895,7 +4951,7 @@ function buildContentPreviewSlide(){
       if(!sample[i]) sample[i] = real.length ? real[i % real.length] : {dataURL: getPreviewPlaceholder(), tienda:'', label:''};
     }
   }
-  const slide = {type:'content', title, footer, showDate, photos: sample, rows: getPhotosRows(), auto: state.mode === 'auto'};
+  const slide = {type:'content', title, footer, showDate, photos: sample, showCaption: (!!(document.getElementById('showCaption') && document.getElementById('showCaption').checked && (state.mode==='tiendas' || state.mode==='both'))), rows: getPhotosRows(), auto: state.mode === 'auto'};
   return {slide, hasPhotos};
 }
 
@@ -5037,9 +5093,10 @@ async function buildPptxFile(slideModel, filename, onProgress){
               s.addImage({data:dataURL, x:box.x, y:box.y, w:box.w, h:box.h, sizing:{type:'contain', w:box.w, h:box.h}});
             }
           }
-          if(slide.showDate && p.label){
+          const underTxt = getUnderText(slide, p);
+          if(underTxt){
             const dcfg = dateSlots[i];
-            s.addText(getDateLabelFor(p), {
+            s.addText(underTxt, {
               x:dcfg.x, y:dcfg.y, w:dcfg.w, h:dcfg.h,
               fontSize:dcfg.fontSize, fontFace:dcfg.fontFamily, color:(dcfg.color||theme.dateColor), align:'center'
             });
@@ -5695,7 +5752,7 @@ function buildEditorSampleSlide(tpl){
     if(titleMode==='elementos') title = state.elementos[0] || 'ELEMENTO';
     else if(titleMode==='tiendas') title = state.tiendas[0] || 'TIENDA';
     const footer = state.tiendas.length ? state.tiendas[0] : '';
-    return {type:'content', title, footer, showDate, photos: sample, rows: getPhotosRows(), auto: state.mode === 'auto'};
+    return {type:'content', title, footer, showDate, photos: sample, showCaption: (!!(document.getElementById('showCaption') && document.getElementById('showCaption').checked && (state.mode==='tiendas' || state.mode==='both'))), rows: getPhotosRows(), auto: state.mode === 'auto'};
   }
   if(tpl === 'gracias') return {type:'gracias'};
   return {type:tpl};
